@@ -1,6 +1,7 @@
 //! Archives as a source of pages, including archives inside archives.
 
-use crate::book::{Page, Source, is_archive, is_image, natural_path_cmp};
+use crate::book::{Page, Source, is_archive, is_image, is_pdf, natural_path_cmp};
+use crate::pdf;
 use crate::sevenzip::{Archive, Sink};
 use crate::temp::TempDir;
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ const MAX_PAGE_BYTES: usize = 1 << 30;
 pub struct Container {
     // Dropped before `temp`, because this keeps a file in that folder open.
     archive: Mutex<Archive>,
-    /// Images and nested archives, in reading order.
+    /// Images, nested archives and PDFs, in reading order.
     entries: Vec<(String, u32)>,
     solid: Option<Solid>,
     temp: Arc<TempDir>,
@@ -48,6 +49,11 @@ fn new_file(temp: &TempDir) -> (PathBuf, io::Result<File>) {
     (path, file)
 }
 
+/// Whether an entry holds pages of its own.
+fn is_nested(path: &Path) -> bool {
+    is_archive(path) || is_pdf(path)
+}
+
 impl Container {
     fn open(path: &Path, temp: &Arc<TempDir>, cancelled: &Arc<AtomicBool>) -> io::Result<Self> {
         let archive = Archive::open(path).map_err(io::Error::other)?;
@@ -57,7 +63,7 @@ impl Container {
             .filter(|item| {
                 let path = Path::new(&item.path);
                 // macOS adds resource forks that look like images.
-                (is_image(path) || is_archive(path)) && !item.path.starts_with("__MACOSX/")
+                (is_image(path) || is_nested(path)) && !item.path.starts_with("__MACOSX/")
             })
             .map(|item| (item.path.clone(), item.index))
             .collect();
@@ -192,7 +198,7 @@ impl Sink for All<'_> {
     }
 }
 
-/// Lists the pages of an archive in reading order. Nested archives take the place of their
+/// Lists the pages of an archive in reading order. Nested archives and PDFs take the place of their
 /// file. `emit` receives pages in batches, as soon as they are known.
 pub fn list(
     path: &Path,
@@ -214,7 +220,7 @@ fn list_container(
     let mut batch = Vec::new();
     for (path, index) in &container.entries {
         let name = format!("{prefix}{path}");
-        if !is_archive(Path::new(path)) {
+        if !is_nested(Path::new(path)) {
             batch.push(Page { name, source: Source::Entry(container.clone(), *index) });
             continue;
         }
@@ -224,12 +230,15 @@ fn list_container(
         if !batch.is_empty() {
             emit(std::mem::take(&mut batch));
         }
-        // A damaged nested archive must not hide the rest of the book.
-        let nested = container
-            .file(*index)
-            .and_then(|file| Container::open(&file, &container.temp, &container.cancelled));
-        if let Ok(nested) = nested {
-            list_container(&Arc::new(nested), &format!("{name}/"), depth + 1, emit);
+        // A damaged nested file must not hide the rest of the book.
+        let Ok(file) = container.file(*index) else { continue };
+        let prefix = format!("{name}/");
+        if is_pdf(Path::new(path)) {
+            pdf::list(&file, Some(container.temp.clone()), &prefix)
+                .into_iter()
+                .for_each(&mut *emit);
+        } else if let Ok(nested) = Container::open(&file, &container.temp, &container.cancelled) {
+            list_container(&Arc::new(nested), &prefix, depth + 1, emit);
         }
     }
     if !batch.is_empty() {
@@ -298,6 +307,16 @@ mod tests {
                 assert!(read(page).unwrap() == expected, "{name}: {}", page.name);
             }
         }
+    }
+
+    #[test]
+    fn expands_pdfs_in_place() {
+        let pages = pages("mixed.zip").unwrap();
+        assert_eq!(names(&pages), ["1.svg", "2.pdf/1", "2.pdf/2", "2.pdf/3", "3.png"]);
+        let Source::Pdf(document, index) = &pages[2].source else { panic!("not a PDF page") };
+        let fit = crate::layout::Fit { area: (300, 300), two_pages: false, enlarge: false };
+        let page = document.render(*index, fit, 1).unwrap();
+        assert_eq!(page.full_size, (8192, 4096));
     }
 
     #[test]

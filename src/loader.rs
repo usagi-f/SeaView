@@ -60,7 +60,9 @@ impl Loader {
         let hwnd = hwnd.0 as usize;
         let start = |_| {
             let shared = shared.clone();
-            std::thread::spawn(move || run(&shared, HWND(hwnd as *mut _)))
+            let run = move || run(&shared, HWND(hwnd as *mut _));
+            // Deeply nested SVGs need more than the usual 2 MB. Unused stack costs nothing.
+            std::thread::Builder::new().stack_size(16 << 20).spawn(run).unwrap()
         };
         let threads = (0..count).map(start).collect();
         Self { shared, threads }

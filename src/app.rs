@@ -6,7 +6,7 @@ mod input;
 
 use crate::archive;
 use crate::bench::Bench;
-use crate::book::{Book, Page, Source, is_archive, neighbor};
+use crate::book::{Book, Page, Source, is_book, is_pdf, is_video, neighbor};
 use crate::gesture::Touch;
 use crate::i18n::Lang;
 use crate::layout::{Layout, Rect, place};
@@ -16,8 +16,9 @@ use crate::panel;
 use crate::reader::{Reader, Status};
 use crate::render::{Renderer, Scene};
 use crate::settings::Settings;
+use crate::video::{Video, WM_VIDEO};
 use crate::view::{Point, View};
-use crate::{sevenzip, temp};
+use crate::{pdf, sevenzip, temp};
 use input::{Mouse, ZOOM_STEP};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -27,6 +28,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
+};
+use windows::Win32::Media::MediaFoundation::{
+    MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING,
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -41,16 +46,16 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 const FILE_FILTER: PCWSTR = w!(
-    "*.bmp;*.dib;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.tif;*.tiff;*.png;*.ico;*.zip;*.cbz;*.rar;*.cbr;*.7z;*.cb7;*.lzh;*.lha"
+    "*.bmp;*.dib;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.tif;*.tiff;*.png;*.ico;*.svg;*.svgz;*.pdf;*.zip;*.cbz;*.rar;*.cbr;*.7z;*.cb7;*.lzh;*.lha;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.m2ts"
 );
 
-/// Posted to the window when the thread that lists an archive has sent something.
+/// Posted to the window when the thread that lists a file has sent something.
 const WM_LISTED: u32 = WM_APP + 2;
 
 const TIMER_HOLD: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
 
-/// Sent by the thread that lists an archive.
+/// Sent by the thread that lists an archive or a PDF.
 enum Listed {
     Pages(Vec<Page>),
     Finished { ok: bool },
@@ -80,6 +85,7 @@ struct App {
     /// In fullscreen, a tap in the middle keeps the slider visible.
     slider_pinned: bool,
     slideshow: bool,
+    video: Option<Video>,
     /// The window placement to go back to, while in fullscreen.
     fullscreen: Option<WINDOWPLACEMENT>,
     bench: Option<Bench>,
@@ -116,6 +122,8 @@ pub fn run() -> Result<i32> {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let frame_class = WNDCLASSW {
             lpfnWndProc: Some(frame_proc),
+            // See build.rs. Builds without the icon use the default one.
+            hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: w!("SeaViewMain"),
@@ -148,7 +156,7 @@ pub fn run() -> Result<i32> {
             WS_EX_ACCEPTFILES,
             canvas_class.lpszClassName,
             None,
-            WS_CHILD | WS_VISIBLE,
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
             0,
             0,
             0,
@@ -177,6 +185,7 @@ pub fn run() -> Result<i32> {
             slider_hovered: false,
             slider_pinned: false,
             slideshow: false,
+            video: None,
             fullscreen: None,
             bench: report.map(Bench::new),
         }));
@@ -262,7 +271,8 @@ impl App {
             height as f32,
             dpi_scale(self.hwnd),
             self.fullscreen.is_some(),
-            self.reader.settings.right_to_left,
+            // Time goes from left to right in every language.
+            self.reader.settings.right_to_left && self.video.is_none(),
         )
     }
 
@@ -340,7 +350,7 @@ impl App {
     fn file(&self) -> Option<PathBuf> {
         match &self.reader.book().pages.get(self.reader.current())?.source {
             Source::File(path) => Some(path.clone()),
-            Source::Entry(..) => None,
+            _ => None,
         }
     }
 
@@ -350,6 +360,10 @@ impl App {
             Some(page) => {
                 let location = book.location.file_name().unwrap_or_default().to_string_lossy();
                 format!("{} - {location} - SeaView", page.name)
+            }
+            None if self.reader.status == Status::Video => {
+                let name = book.location.file_name().unwrap_or_default().to_string_lossy();
+                format!("{name} - SeaView")
             }
             None => "SeaView".into(),
         }
@@ -369,19 +383,22 @@ impl App {
         }
     }
 
-    /// The page to mark on the slider, and the text next to it.
-    fn position(&self) -> (usize, String) {
+    /// The page to mark on the slider, the page count, and the text next to the slider.
+    fn position(&self) -> (usize, usize, String) {
+        if let Some(video) = &self.video {
+            return video.position();
+        }
         let (shown, count) = (self.reader.shown(), self.reader.count());
         if !self.reader.is_settled() {
             let page = self.reader.current();
-            return (page, format!("{} / {count}", page + 1));
+            return (page, count, format!("{} / {count}", page + 1));
         }
         // The slider reaches its end with the last page, also when that is on a spread.
         let marked = if shown.end == count { count - 1 } else { shown.start };
         if shown.len() > 1 {
-            (marked, format!("{}-{} / {count}", shown.start + 1, shown.end))
+            (marked, count, format!("{}-{} / {count}", shown.start + 1, shown.end))
         } else {
-            (marked, format!("{} / {count}", shown.end))
+            (marked, count, format!("{} / {count}", shown.end))
         }
     }
 
@@ -398,27 +415,35 @@ impl App {
         let message = match self.reader.status {
             Status::Empty => Some(t.hint),
             Status::Loading => Some(t.loading),
-            Status::Pages => None,
+            Status::Pages | Status::Video => None,
             Status::Broken => Some(t.decode_failed),
             Status::NoImages => Some(t.no_images),
             Status::OpenFailed => Some(t.open_failed),
             Status::No7z => Some(t.no_7z),
+            Status::VideoFailed => Some(t.video_failed),
         };
         let layout = self.layout();
         let mut view = self.view;
         if let Some(at) = self.loupe {
             view.zoom_at(at, self.loupe_zoom, layout.image);
         }
-        let (marked, label) = self.position();
+        let show_slider = self.is_slider_visible();
+        if let Some(video) = &mut self.video {
+            // The slider is drawn on the canvas, so the video has to make room for it.
+            let bottom = if show_slider { layout.slider.y } else { layout.image.h };
+            let (right, bottom) = (layout.image.w as i32, bottom as i32);
+            video.put(RECT { left: 0, top: 0, right, bottom });
+        }
+        let (marked, count, label) = self.position();
         let scene = Scene {
             layout,
             scale: dpi_scale(self.hwnd),
             message,
             places: &self.places(),
             matrix: view.matrix(layout.image),
-            show_slider: self.is_slider_visible(),
+            show_slider,
             is_shelf_open: self.reader.settings.show_shelf,
-            page: (marked, self.reader.count()),
+            page: (marked, count),
             label: &label,
         };
         if let Ok(false) = self.renderer.draw(&scene) {
@@ -471,9 +496,16 @@ pub fn open_from_shelf(path: &Path) {
 /// Opens a book or an image. With `follow`, the bookshelf goes to where it is.
 fn open(hwnd: HWND, path: &Path, follow: bool) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    close_video(hwnd);
+    if is_video(&path) && path.is_file() {
+        open_video(hwnd, path);
+        page_changed(hwnd);
+        show_in_panel(follow);
+        return;
+    }
     with_app(|app| {
-        if is_archive(&path) && path.is_file() {
-            open_archive(app, path);
+        if is_book(&path) && path.is_file() {
+            open_file(app, path);
             return;
         }
         match Book::open_folder(&path) {
@@ -489,10 +521,75 @@ fn open(hwnd: HWND, path: &Path, follow: bool) {
     show_in_panel(follow);
 }
 
+fn open_video(hwnd: HWND, path: PathBuf) {
+    let id = with_app(|app| {
+        let book = Book { location: path.clone(), ..Book::default() };
+        app.reader.open(book, 0, Status::Video);
+        app.reader.book_id() as isize
+    });
+    let Some(id) = id else { return };
+    let video = Video::open(hwnd, &path, id);
+    with_app(|app| match video {
+        Ok(video) => app.video = Some(video),
+        Err(_) => app.reader.status = Status::VideoFailed,
+    });
+}
+
+fn close_video(hwnd: HWND) {
+    // Dropped outside, because closing its window sends messages.
+    let video = with_app(|app| app.video.take()).flatten();
+    if video.is_some() {
+        drop(video);
+        keep_awake();
+        redraw(hwnd);
+    }
+}
+
+/// Something has happened in the video with the given ID.
+fn video_event(hwnd: HWND, event: MF_MEDIA_ENGINE_EVENT, id: isize) {
+    if with_app(|app| app.video.as_ref().is_some_and(|v| v.id == id)) != Some(true) {
+        return;
+    }
+    match event {
+        MF_MEDIA_ENGINE_EVENT_ERROR => {
+            close_video(hwnd);
+            with_app(|app| app.reader.status = Status::VideoFailed);
+        }
+        MF_MEDIA_ENGINE_EVENT_PLAYING
+        | MF_MEDIA_ENGINE_EVENT_PAUSE
+        | MF_MEDIA_ENGINE_EVENT_ENDED => keep_awake(),
+        _ => {}
+    }
+    // The time next to the slider may have changed.
+    redraw(hwnd);
+}
+
+/// Runs `f` on the video. Returns whether there is one.
+fn with_video(hwnd: HWND, f: impl FnOnce(&mut Video)) -> bool {
+    let done = with_app(|app| app.video.as_mut().map(f).is_some()) == Some(true);
+    if done {
+        redraw(hwnd);
+    }
+    done
+}
+
+/// Keeps the screen on while something plays, since nobody touches the mouse or the keyboard.
+fn keep_awake() {
+    let is_playing =
+        with_app(|app| app.slideshow || app.video.as_ref().is_some_and(Video::is_playing));
+    let state = if is_playing == Some(true) {
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    unsafe { SetThreadExecutionState(state) };
+}
+
 /// Marks the open book in the bookshelf.
 fn show_in_panel(follow: bool) {
     let state = with_app(|app| {
-        let is_read = app.reader.count() > 0 || app.reader.status == Status::Loading;
+        let is_read =
+            app.reader.count() > 0 || matches!(app.reader.status, Status::Loading | Status::Video);
         (app.reader.book().location.clone(), is_read, app.file())
     });
     if let Some((location, is_read, file)) = state {
@@ -501,8 +598,9 @@ fn show_in_panel(follow: bool) {
     }
 }
 
-fn open_archive(app: &mut App, path: PathBuf) {
-    let is_available = sevenzip::is_available();
+/// Opens an archive or a PDF. Its pages arrive from a background thread.
+fn open_file(app: &mut App, path: PathBuf) {
+    let is_available = is_pdf(&path) || sevenzip::is_available();
     let book = Book { location: path.clone(), is_listing: is_available, ..Book::default() };
     if !is_available {
         app.reader.open(book, 0, Status::No7z);
@@ -514,13 +612,19 @@ fn open_archive(app: &mut App, path: PathBuf) {
     let (id, tx) = (app.reader.book_id(), app.listed_tx.clone());
     let hwnd = app.hwnd.0 as usize;
     std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let send = |listed| {
             let _ = tx.send((id, listed));
             let hwnd = HWND(hwnd as *mut _);
             let _ = unsafe { PostMessageW(Some(hwnd), WM_LISTED, WPARAM(0), LPARAM(0)) };
         };
-        let result = archive::list(&path, &cancelled, &mut |pages| send(Listed::Pages(pages)));
-        send(Listed::Finished { ok: result.is_ok() });
+        let mut emit = |pages| send(Listed::Pages(pages));
+        let ok = if is_pdf(&path) {
+            pdf::list(&path, None, "").map(emit).is_ok()
+        } else {
+            archive::list(&path, &cancelled, &mut emit).is_ok()
+        };
+        send(Listed::Finished { ok });
     });
 }
 
@@ -547,6 +651,9 @@ fn turn(hwnd: HWND, f: impl FnOnce(&mut Reader) -> bool) {
 
 fn drag_slider(hwnd: HWND, x: f32) {
     if let Some(layout) = with_app(|app| app.layout()) {
+        if with_video(hwnd, |video| video.go_to(layout.page_at(x, video.position().1))) {
+            return;
+        }
         turn(hwnd, |reader| reader.go_to(layout.page_at(x, reader.count())));
     }
 }
@@ -595,13 +702,11 @@ fn toggle_slideshow(hwnd: HWND) {
     unsafe {
         if running {
             restart_slideshow_timer(hwnd);
-            // Keep the screen on, since nobody touches the mouse or the keyboard.
-            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
         } else {
             let _ = KillTimer(Some(hwnd), TIMER_SLIDESHOW);
-            SetThreadExecutionState(ES_CONTINUOUS);
         }
     }
+    keep_awake();
     if !fullscreen {
         rebuild_menu(hwnd);
     }
@@ -819,6 +924,7 @@ extern "system" fn canvas_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             with_app(|app| app.reader.receive());
             page_changed(hwnd);
         }
+        WM_VIDEO => video_event(hwnd, MF_MEDIA_ENGINE_EVENT(wparam.0 as i32), lparam.0),
         WM_LISTED => {
             with_app(App::receive_listing);
             page_changed(hwnd);

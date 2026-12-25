@@ -10,6 +10,7 @@ mod layout;
 mod settings;
 mod shelf;
 mod spread;
+mod svg;
 mod view;
 
 #[cfg(windows)]
@@ -27,6 +28,8 @@ mod menu;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod pdf;
+#[cfg(windows)]
 mod reader;
 #[cfg(windows)]
 mod render;
@@ -34,6 +37,8 @@ mod render;
 mod sevenzip;
 #[cfg(windows)]
 mod temp;
+#[cfg(windows)]
+mod video;
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {

@@ -161,7 +161,7 @@ pub fn button_up(hwnd: HWND, is_left: bool) {
     }
     stop_hold(hwnd);
     let _ = unsafe { ReleaseCapture() };
-    if press == Some(Press::Click) && is_left {
+    if press == Some(Press::Click) && is_left && !with_video(hwnd, |video| video.toggle()) {
         command(hwnd, menu::NEXT);
     }
 }
@@ -204,6 +204,9 @@ pub fn wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         notches
     });
     let notches = notches.unwrap_or(0);
+    if notches != 0 && with_video(hwnd, |video| video.change_volume(notches as f64 * 0.1)) {
+        return;
+    }
     for _ in 0..notches.abs() {
         command(hwnd, if notches > 0 { menu::PREV } else { menu::NEXT });
     }
@@ -313,6 +316,13 @@ impl App {
         let page_at_left = |left: bool| if left == right_to_left { menu::NEXT } else { menu::PREV };
         match action {
             Action::None => {}
+            Action::Tap(_) if self.video.is_some() => {
+                let was_playing = self.video.as_ref().is_some_and(Video::is_playing);
+                self.video.iter().for_each(Video::toggle);
+                // Without a mouse, this is the way to the slider in fullscreen.
+                self.slider_pinned = was_playing;
+                redraw(self.hwnd);
+            }
             Action::Tap((x, _)) => {
                 let Rect { w, .. } = self.layout().image;
                 if x < w / 3.0 {
@@ -376,6 +386,15 @@ pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
         (app.reader.settings.right_to_left, app.fullscreen.is_some(), app.slideshow)
     });
     let Some((right_to_left, fullscreen, slideshow)) = state else { return };
+    let used_by_video = matches!(key, VK_LEFT | VK_RIGHT | VK_SPACE)
+        && with_video(hwnd, |video| match key {
+            VK_LEFT => video.skip(-5.0),
+            VK_RIGHT => video.skip(5.0),
+            _ => video.toggle(),
+        });
+    if used_by_video {
+        return;
+    }
     let id = match key {
         VK_LEFT | VK_RIGHT => match ((key == VK_LEFT) == right_to_left, ctrl) {
             (true, false) => menu::NEXT,

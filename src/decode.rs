@@ -1,8 +1,9 @@
-//! Image decoding with the Windows Imaging Component.
+//! Image decoding, mostly with the Windows Imaging Component.
 
-use crate::book::Source;
+use crate::book::{Source, is_svg};
 use crate::layout::Fit;
-use windows::Win32::Foundation::GENERIC_READ;
+use crate::svg;
+use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt16};
 use windows::Win32::System::Com::*;
@@ -33,8 +34,13 @@ pub fn decode(
 ) -> Result<Pixels> {
     // Declared first, so that it outlives the decoder that reads from it.
     let bytes;
+    // A PDF page arrives at the right size, but it still knows its full one.
+    let mut known_size = None;
     unsafe {
         let decoder = match source {
+            Source::File(path) if is_svg(path) => {
+                return decode_svg(&std::fs::read(path)?, fit, detail);
+            }
             Source::File(path) => factory.CreateDecoderFromFilename(
                 &HSTRING::from(path.as_path()),
                 None,
@@ -43,10 +49,22 @@ pub fn decode(
             )?,
             Source::Entry(container, index) => {
                 bytes = container.read(*index)?;
+                if svg::is_svg(&bytes) {
+                    return decode_svg(&bytes, fit, detail);
+                }
                 let stream = factory.CreateStream()?;
                 stream.InitializeFromMemory(&bytes)?;
                 factory.CreateDecoderFromStream(
                     &stream,
+                    std::ptr::null(),
+                    WICDecodeMetadataCacheOnDemand,
+                )?
+            }
+            Source::Pdf(document, index) => {
+                let page = document.render(*index, fit, detail)?;
+                known_size = Some(page.full_size);
+                factory.CreateDecoderFromStream(
+                    &page.stream,
                     std::ptr::null(),
                     WICDecodeMetadataCacheOnDemand,
                 )?
@@ -60,7 +78,7 @@ pub fn decode(
 
         let mut stored = (0, 0);
         frame.GetSize(&mut stored.0, &mut stored.1)?;
-        let full_size = turn(stored);
+        let full_size = known_size.unwrap_or_else(|| turn(stored));
         let (width, height) = fit.decode_size(full_size, detail);
         let scaled = turn((width, height));
 
@@ -95,6 +113,12 @@ pub fn decode(
         source.CopyPixels(std::ptr::null(), stride as u32, &mut data)?;
         Ok(Pixels { full_size, width, height, data })
     }
+}
+
+fn decode_svg(bytes: &[u8], fit: Fit, detail: u32) -> Result<Pixels> {
+    let svg::Rendered { full_size, width, height, data } =
+        svg::render(bytes, fit, detail).ok_or(E_FAIL)?;
+    Ok(Pixels { full_size, width, height, data })
 }
 
 /// Icons hold one image per size, so take the largest. Other formats use the first frame.
@@ -143,14 +167,17 @@ unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOption
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    fn decode_fixture(name: &str, area: (u32, u32)) -> Result<Pixels> {
+    fn fixture(name: &str) -> PathBuf {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
-        let source = Source::File(dir.join(name));
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
+    }
+
+    fn decode_fixture(name: &str, area: (u32, u32)) -> Result<Pixels> {
+        let source = Source::File(fixture(name));
         decode(&factory()?, &source, Fit { area, two_pages: false, enlarge: false }, 1)
     }
 
@@ -198,6 +225,27 @@ mod tests {
             assert_pixel(&p, 1, 2, RED, name);
             assert_pixel(&p, 8, 2, BLUE, name);
         }
+    }
+
+    #[test]
+    fn renders_vector_images_at_the_size_of_the_area() {
+        let svg = decode_fixture("basic.svg", (400, 300)).unwrap();
+        assert_eq!((svg.width, svg.height), (400, 200));
+        assert_pixel(&svg, 10, 100, RED, "basic.svg");
+        assert_pixel(&svg, 390, 100, BLUE, "basic.svg");
+
+        // The app lists a PDF on a thread that ends before the pages are decoded.
+        let list = || crate::pdf::list(&fixture("book.pdf"), None, "").unwrap();
+        let pages = std::thread::spawn(list).join().unwrap();
+        assert_eq!(pages.len(), 3);
+        let fit = Fit { area: (400, 300), two_pages: false, enlarge: false };
+        for detail in [1, 4] {
+            let page = decode(&factory().unwrap(), &pages[0].source, fit, detail).unwrap();
+            assert_eq!((page.width, page.height), (200 * detail, 300 * detail));
+            assert_pixel(&page, 10, 100, RED, "book.pdf");
+            assert_pixel(&page, 190 * detail, 100, BLUE, "book.pdf");
+        }
+        assert!(crate::pdf::list(&fixture("basic.png"), None, "").is_err());
     }
 
     #[test]
