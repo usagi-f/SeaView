@@ -1,7 +1,7 @@
 . ./ui-lib.ps1
 $W=1000; $S=0.85
 function Click($x,$y,$n=1,$right) { [void][U]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 100; $d,$u = if($right){8,16}else{2,4}; 1..$n | % { [U]::mouse_event($d,0,0,0,$Z); [U]::mouse_event($u,0,0,0,$Z) }; Start-Sleep -Milliseconds 900 }
-function Type($t) { [Windows.Forms.SendKeys]::SendWait($t); Start-Sleep -Milliseconds 500 }
+function Send-Text($t) { [Windows.Forms.SendKeys]::SendWait($t); Start-Sleep -Milliseconds 500 }
 $root='C:\Shelf'
 'Alpha 2','Alpha 10','Empty','Parent\Child 1','Parent\Child 2' | % { New-Item -ItemType Directory "$root\$_" -Force | Out-Null }
 function Img($path,$n,$hue) { $b=[Drawing.Bitmap]::new(600,800); $g=[Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(255,$hue,40*$n,150)); $g.DrawString("$n",[Drawing.Font]::new('Arial',300),[Drawing.Brushes]::White,50,150); $b.Save($path) }
@@ -25,11 +25,11 @@ Click 22 93; Shot 06-home
 Click 52 93; Shot 07-back
 Click 116 93; Shot 08-up
 Click 52 93; Click 52 93; Shot 09-back-twice-root
-Click 195 93; Shot 10-sort-menu; Type '{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'; Shot 11-sorted-date-desc
-Click 200 122; Type '1'; Shot 12-search-1
-Type '{ENTER}'; Type '{DOWN}'; Type '{ENTER}'; Shot 13-search-enter-opened-by-keyboard
+Click 195 93; Shot 10-sort-menu; Send-Text '{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'; Shot 11-sorted-date-desc
+Click 200 122; Send-Text '1'; Shot 12-search-1
+Send-Text '{ENTER}'; Send-Text '{DOWN}'; Send-Text '{ENTER}'; Shot 13-search-enter-opened-by-keyboard
 Click 60 ($row0+24*3); Shot 14-tree-click
-Click 60 ($row0+24*1) 1 $true; Shot 15-tree-context; Type '{ESC}'
+Click 60 ($row0+24*1) 1 $true; Shot 15-tree-context; Send-Text '{ESC}'
 Click 60 ($row0+24*4) 2; Shot 16-tree-doubleclick-expand
 Drag 148 400 220 400; Shot 17-tree-splitter
 Drag 370 400 480 400; Shot 18-panel-splitter
