@@ -202,7 +202,7 @@ pub fn run() -> Result<i32> {
             if path.is_some() {
                 show_in_panel(true);
             } else {
-                panel::go_home();
+                panel::restore();
             }
         }
         let _ = ShowWindow(frame, SW_SHOWDEFAULT);
@@ -442,6 +442,7 @@ impl App {
             places: &self.places(),
             matrix: view.matrix(layout.image),
             show_slider,
+            is_shelf_open: self.reader.settings.show_shelf,
             page: (marked, count),
             label: &label,
         };
@@ -619,7 +620,7 @@ fn open_file(app: &mut App, path: PathBuf) {
         };
         let mut emit = |pages| send(Listed::Pages(pages));
         let ok = if is_pdf(&path) {
-            pdf::list(&path, None, "").map(&mut emit).is_ok()
+            pdf::list(&path, None, "").map(emit).is_ok()
         } else {
             archive::list(&path, &cancelled, &mut emit).is_ok()
         };
@@ -801,6 +802,7 @@ fn command(hwnd: HWND, id: u32) {
             change_settings(hwnd, |s| s.lang = Some(lang));
             panel::set_text(lang.text());
         }
+        menu::ENLARGE => change_settings(hwnd, |s| s.enlarge = !s.enlarge),
         menu::BOOKSHELF => {
             change_settings(hwnd, |s| s.show_shelf = !s.show_shelf);
             arrange_children(frame(hwnd));
@@ -818,7 +820,7 @@ fn command(hwnd: HWND, id: u32) {
         }
         menu::ROTATE_LEFT | menu::ROTATE_RIGHT => {
             with_app(|app| {
-                let max_zoom = app.reader.original_zoom();
+                let max_zoom = app.reader.max_fit_zoom();
                 app.change_view(|view, content, area| {
                     view.quarter_turn(id == menu::ROTATE_RIGHT, content, area, max_zoom);
                 })

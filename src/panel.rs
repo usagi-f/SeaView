@@ -104,8 +104,15 @@ struct Drive {
 
 /// Sent by background threads, because any access to a drive can be slow.
 enum Reply {
-    Folder { request: u64, entries: Vec<Entry> },
-    Subfolders { node: usize, names: Vec<String> },
+    /// Without entries if the folder cannot be read.
+    Folder {
+        request: u64,
+        entries: Option<Vec<Entry>>,
+    },
+    Subfolders {
+        node: usize,
+        names: Vec<String>,
+    },
     Icons(Icons),
     Drives(Vec<Drive>),
 }
@@ -137,6 +144,8 @@ struct Panel {
     page: Option<PathBuf>,
     /// The folder that was just left upwards, to select it in the list.
     came_from: Option<PathBuf>,
+    /// Whether the folder of the last session is being opened. It may be gone.
+    is_restoring: bool,
     crumbs: Vec<(RECT, PathBuf)>,
     sort_button: RECT,
     dragging: Option<Splitter>,
@@ -277,6 +286,7 @@ pub fn create(parent: HWND, instance: HINSTANCE, text: &'static Text) -> Result<
             book: PathBuf::new(),
             page: None,
             came_from: None,
+            is_restoring: false,
             crumbs: Vec::new(),
             sort_button: RECT::default(),
             dragging: None,
@@ -299,8 +309,18 @@ pub fn width(window: HWND, window_width: i32) -> i32 {
     scale(window, wanted.unwrap_or(DEFAULT_WIDTH)).min(window_width / 2)
 }
 
-/// Shows the starting folder, when no book has been opened.
-pub fn go_home() {
+/// Shows the folder of the last session, or else the home folder.
+pub fn restore() {
+    match with_panel(|p| p.saved.last.clone()).flatten() {
+        Some(last) => {
+            go_to(&last);
+            with_panel(|p| p.is_restoring = true);
+        }
+        None => go_home(),
+    }
+}
+
+fn go_home() {
     let home = with_panel(|p| p.saved.home.clone()).flatten();
     if let Some(home) = home.or_else(|| known_folder(&FOLDERID_Pictures)) {
         go_to(&home);
@@ -529,14 +549,18 @@ fn receive_replies() {
     while let Some(Ok(reply)) = with_panel(|p| p.replies_rx.try_recv()) {
         match reply {
             Reply::Folder { request, entries } => {
+                let mut is_gone = false;
                 let is_newest = with_panel(|p| {
                     let is_newest = p.request == request;
                     if is_newest {
-                        p.shelf.set_entries(entries);
+                        is_gone = std::mem::take(&mut p.is_restoring) && entries.is_none();
+                        p.shelf.set_entries(entries.unwrap_or_default());
                     }
                     is_newest
                 });
-                if is_newest == Some(true) {
+                if is_gone {
+                    go_home();
+                } else if is_newest == Some(true) {
                     list_changed();
                     show_current();
                 }
@@ -567,17 +591,21 @@ fn go_to(folder: &Path) {
 fn reload() {
     let request = with_panel(|p| {
         p.request += 1;
-        (p.request, p.shelf.folder().to_path_buf(), p.shelf.len() == 0)
+        p.is_restoring = false;
+        let folder = p.shelf.folder().to_path_buf();
+        let has_moved = p.saved.last.as_ref() != Some(&folder);
+        p.saved.last = Some(folder.clone());
+        (p.request, folder, p.shelf.len() == 0, has_moved)
     });
-    let Some((request, folder, is_new)) = request else { return };
-    in_background(move || Reply::Folder {
-        request,
-        entries: shelf::read_folder(&folder).unwrap_or_default(),
-    });
+    let Some((request, folder, is_new, has_moved)) = request else { return };
+    in_background(move || Reply::Folder { request, entries: shelf::read_folder(&folder).ok() });
     if is_new && let Some(h) = handles() {
         // This also clears the search, through EN_CHANGE.
         let _ = unsafe { SetWindowTextW(h.search, None) };
         list_changed();
+    }
+    if has_moved {
+        save();
     }
 }
 

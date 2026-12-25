@@ -54,7 +54,7 @@ pub fn render(bytes: &[u8], fit: Fit, detail: u32) -> Option<Rendered> {
 mod tests {
     use super::*;
 
-    const FIT: Fit = Fit { area: (200, 200), two_pages: false };
+    const FIT: Fit = Fit { area: (200, 200), two_pages: false, enlarge: false };
 
     fn pixel(p: &Rendered, x: u32, y: u32) -> [u8; 4] {
         let at = ((y * p.width + x) * 4) as usize;

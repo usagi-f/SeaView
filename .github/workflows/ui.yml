@@ -11,6 +11,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
-      - run: cargo build --release --locked
-      - shell: pwsh
-        run: ./media-debug.ps1
+      - run: cargo test --locked -- --nocapture --test-threads=1

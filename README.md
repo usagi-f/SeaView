@@ -28,6 +28,8 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 - A bookshelf panel with a folder tree and the content of the selected folder: sorting by name or
   date, search, quick access, a home folder, back and forward, and check marks on books that have
   been opened
+- Every image fits the window: large ones shrink, and small ones grow unless that is turned off in
+  the View menu
 - Moving, zooming and rotating pages, and a loupe
 - Touch gestures
 - Fullscreen and slideshow
@@ -57,7 +59,7 @@ The defaults follow NeeView.
 | Loupe | Hold the left button, wheel to change its zoom |
 | Slideshow | F5, Esc to stop |
 | Fullscreen | F11, Esc to leave |
-| Show or hide the bookshelf | B |
+| Show or hide the bookshelf | B, or the button at the bottom left |
 | Open a file / folder | Ctrl+O / Ctrl+Shift+O |
 
 Left and Right swap when the reading direction is set to left to right. In fullscreen, move the
@@ -71,7 +73,8 @@ fingers to rotate, and hold a finger for the loupe.
 Click a folder in the tree to list it. In the list, click a folder, an archive or an image to open
 it, and double-click a folder to go into it. Up and Down open the previous and next book in the
 order of the list. Right-click a folder to add it to the quick access or to make it the home
-folder. Drag the edges of the tree and of the panel to change their widths.
+folder. Drag the edges of the tree and of the panel to change their widths. Without a file to open,
+SeaView starts with the folder that was listed last.
 
 The bookshelf and the list of opened books are kept in `%APPDATA%\SeaView`.
 

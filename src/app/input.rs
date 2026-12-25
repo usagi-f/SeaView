@@ -74,8 +74,16 @@ fn stop_hold(hwnd: HWND) {
     let _ = unsafe { KillTimer(Some(hwnd), TIMER_HOLD) };
 }
 
+fn is_on_shelf_button(at: Point) -> bool {
+    with_app(|app| app.layout().shelf_button.contains(at.0, at.1)) == Some(true)
+}
+
 pub fn button_down(hwnd: HWND, lparam: LPARAM, is_left: bool) {
     let at = point(lparam);
+    if is_left && is_on_shelf_button(at) {
+        command(hwnd, menu::BOOKSHELF);
+        return;
+    }
     let press = with_app(|app| {
         if app.mouse.is_pressed() {
             return Press::None;
@@ -228,6 +236,11 @@ pub fn pointer(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
     }
     let at = point_from_screen(hwnd, lparam);
     let slop = slop(hwnd);
+    // The rest of this touch is ignored, because its start was never registered.
+    if msg == WM_POINTERDOWN && is_on_shelf_button(at) {
+        command(hwnd, menu::BOOKSHELF);
+        return true;
+    }
     let result = with_app(|app| {
         if msg == WM_POINTERDOWN && !app.touch.is_active() && app.touch_on_slider.is_none() {
             let on_slider = app.is_slider_visible() && app.layout().slider.contains(at.0, at.1);

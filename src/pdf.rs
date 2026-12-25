@@ -69,3 +69,75 @@ pub fn list(path: &Path, temp: Option<Arc<TempDir>>, prefix: &str) -> Result<Vec
     };
     Ok((0..count).map(page).collect())
 }
+
+#[cfg(test)]
+mod diag {
+    use super::*;
+    use windows::Win32::Graphics::Imaging::*;
+    #[test]
+    fn variants() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+            for file in ["tests/fixtures/book.pdf", "debug/cairo.pdf"] {
+                let d = Document::open(&std::path::absolute(file).unwrap(), None).unwrap();
+                let pdf = d.pdf.lock().unwrap();
+                for variant in 0..5 {
+                    let page = pdf.GetPage(0).unwrap();
+                    if variant & 1 != 0 {
+                        page.PreparePageAsync().unwrap().join().unwrap();
+                    }
+                    let out = InMemoryRandomAccessStream::new().unwrap();
+                    if variant == 4 {
+                        page.RenderToStreamAsync(&out).unwrap().join().unwrap();
+                    } else {
+                        let o = PdfPageRenderOptions::new().unwrap();
+                        o.SetDestinationWidth(200).unwrap();
+                        o.SetDestinationHeight(300).unwrap();
+                        if variant & 2 != 0 {
+                            o.SetBitmapEncoderId(BitmapEncoder::BmpEncoderId().unwrap()).unwrap();
+                        }
+                        page.RenderWithOptionsToStreamAsync(&out, &o).unwrap().join().unwrap();
+                    }
+                    out.Seek(0).unwrap();
+                    let st: IStream = CreateStreamOverRandomAccessStream(&out).unwrap();
+                    let f = crate::decode::factory().unwrap();
+                    let dec = f
+                        .CreateDecoderFromStream(
+                            &st,
+                            std::ptr::null(),
+                            WICDecodeMetadataCacheOnDemand,
+                        )
+                        .unwrap();
+                    let fr = dec.GetFrame(0).unwrap();
+                    let format = fr.GetPixelFormat().unwrap();
+                    let c = f.CreateFormatConverter().unwrap();
+                    c.Initialize(
+                        &fr,
+                        &GUID_WICPixelFormat32bppBGRA,
+                        WICBitmapDitherTypeNone,
+                        None,
+                        0.0,
+                        WICBitmapPaletteTypeCustom,
+                    )
+                    .unwrap();
+                    let (mut w, mut h) = (0, 0);
+                    fr.GetSize(&mut w, &mut h).unwrap();
+                    let mut b = vec![0u8; (w * h * 4) as usize];
+                    c.CopyPixels(std::ptr::null(), w * 4, &mut b).unwrap();
+                    let at = |x: u32| {
+                        let i = ((h / 2 * w + x) * 4) as usize;
+                        b[i..i + 4].to_vec()
+                    };
+                    println!(
+                        "DIAG {file} v{variant} {w}x{h} {format:?} {:?} {:?}",
+                        at(w / 4),
+                        at(w * 3 / 4)
+                    );
+                }
+            }
+        }
+    }
+}

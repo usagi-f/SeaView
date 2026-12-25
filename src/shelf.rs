@@ -276,6 +276,8 @@ impl History {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Saved {
     pub home: Option<PathBuf>,
+    /// The folder that was listed last.
+    pub last: Option<PathBuf>,
     pub quick_access: Option<Vec<PathBuf>>,
     pub sort: Sort,
     /// Widths in units of 1/96 inch.
@@ -289,6 +291,7 @@ impl Saved {
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "home" => saved.home = Some(value.into()),
+                "last" => saved.last = Some(value.into()),
                 // The empty line makes a list that was emptied on purpose stay empty.
                 "quick" => {
                     let list = saved.quick_access.get_or_insert_default();
@@ -310,8 +313,10 @@ impl Saved {
 
     pub fn to_text(&self) -> String {
         let mut text = format!("sort={}\n", self.sort.code());
-        if let Some(home) = &self.home {
-            text += &format!("home={}\n", home.display());
+        for (key, path) in [("home", &self.home), ("last", &self.last)] {
+            if let Some(path) = path {
+                text += &format!("{key}={}\n", path.display());
+            }
         }
         if let Some(list) = &self.quick_access {
             text += "quick=\n";
@@ -436,6 +441,7 @@ mod tests {
     fn saved_state_round_trips() {
         let saved = Saved {
             home: Some("C:\\Books".into()),
+            last: Some("C:\\Books\\海".into()),
             quick_access: Some(vec!["D:\\a=b".into(), "E:\\日本語".into()]),
             sort: Sort::DateDown,
             width: Some(400),

@@ -314,7 +314,7 @@ mod tests {
         let pages = pages("mixed.zip").unwrap();
         assert_eq!(names(&pages), ["1.svg", "2.pdf/1", "2.pdf/2", "2.pdf/3", "3.png"]);
         let Source::Pdf(document, index) = &pages[2].source else { panic!("not a PDF page") };
-        let fit = crate::layout::Fit { area: (300, 300), two_pages: false };
+        let fit = crate::layout::Fit { area: (300, 300), two_pages: false, enlarge: false };
         let page = document.render(*index, fit, 1).unwrap();
         assert_eq!(page.full_size, (8192, 4096));
     }

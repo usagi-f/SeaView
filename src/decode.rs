@@ -178,7 +178,7 @@ mod tests {
 
     fn decode_fixture(name: &str, area: (u32, u32)) -> Result<Pixels> {
         let source = Source::File(fixture(name));
-        decode(&factory()?, &source, Fit { area, two_pages: false }, 1)
+        decode(&factory()?, &source, Fit { area, two_pages: false, enlarge: false }, 1)
     }
 
     /// Checks one pixel (BGRA), allowing for lossy compression.
@@ -236,7 +236,7 @@ mod tests {
 
         let pages = crate::pdf::list(&fixture("book.pdf"), None, "").unwrap();
         assert_eq!(pages.len(), 3);
-        let fit = Fit { area: (400, 300), two_pages: false };
+        let fit = Fit { area: (400, 300), two_pages: false, enlarge: false };
         for detail in [1, 4] {
             let page = decode(&factory().unwrap(), &pages[0].source, fit, detail).unwrap();
             assert_eq!((page.width, page.height), (200 * detail, 300 * detail));

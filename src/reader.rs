@@ -54,7 +54,7 @@ impl Reader {
             cache: HashMap::new(),
             loader,
             settings,
-            fit: Fit { area: (0, 0), two_pages: settings.two_pages },
+            fit: Fit { area: (0, 0), two_pages: settings.two_pages, enlarge: settings.enlarge },
             detail: 1,
         }
     }
@@ -147,8 +147,12 @@ impl Reader {
         }
     }
 
-    /// The zoom at which the pages on screen have their original size.
-    pub fn original_zoom(&self) -> f32 {
+    /// How far turned pages may be magnified to fit the window. Without enlarging, this ends at
+    /// their original size.
+    pub fn max_fit_zoom(&self) -> f32 {
+        if self.settings.enlarge {
+            return f32::INFINITY;
+        }
         let ratio = |(_, p): (usize, &Pixels)| {
             p.full_size.0 as f32 / self.fit.page_size(p.full_size).0 as f32
         };
@@ -158,6 +162,7 @@ impl Reader {
     pub fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         f(&mut self.settings);
         self.fit.two_pages = self.settings.two_pages;
+        self.fit.enlarge = self.settings.enlarge;
         self.refresh();
     }
 
