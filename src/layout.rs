@@ -84,6 +84,8 @@ pub fn place(sizes: &[(u32, u32)], area: Rect, right_to_left: bool) -> Vec<Rect>
 pub struct Layout {
     pub image: Rect,
     pub slider: Rect,
+    /// Shows or hides the bookshelf, which does not exist in fullscreen.
+    pub shelf_button: Rect,
     pub track: Rect,
     pub label: Rect,
     right_to_left: bool,
@@ -102,13 +104,16 @@ impl Layout {
         let pad = 14.0 * dpi_scale;
         let label = 110.0 * dpi_scale;
         let top = height - bar;
+        let button = if fullscreen { 0.0 } else { (36.0 * dpi_scale).min(width) };
+        let left = button + pad;
         Self {
             image: Rect { x: 0.0, y: 0.0, w: width, h: if fullscreen { height } else { top } },
             slider: Rect { x: 0.0, y: top, w: width, h: bar },
+            shelf_button: Rect { x: 0.0, y: top, w: button, h: bar },
             track: Rect {
-                x: pad,
+                x: left,
                 y: top + bar / 2.0 - dpi_scale,
-                w: (width - label - pad * 2.0).max(1.0),
+                w: (width - label - pad - left).max(1.0),
                 h: 2.0 * dpi_scale,
             },
             label: Rect { x: (width - label).max(0.0), y: top, w: label.min(width), h: bar },
@@ -228,7 +233,9 @@ mod tests {
 
     #[test]
     fn fullscreen_uses_the_whole_window() {
-        assert_eq!(Layout::new(800.0, 600.0, 1.0, true, true).image, AREA);
+        let layout = Layout::new(800.0, 600.0, 1.0, true, true);
+        assert_eq!(layout.image, AREA);
+        assert!(!layout.shelf_button.contains(0.0, 599.0));
     }
 
     #[test]

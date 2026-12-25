@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::{Interface, Result, w};
+use windows::core::{Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Scene<'a> {
@@ -20,6 +20,7 @@ pub struct Scene<'a> {
     /// Moves, zooms and turns the pages, see `View::matrix`.
     pub matrix: [f32; 6],
     pub show_slider: bool,
+    pub is_shelf_open: bool,
     /// Current page and page count.
     pub page: (usize, usize),
     pub label: &'a str,
@@ -28,7 +29,8 @@ pub struct Scene<'a> {
 pub struct Renderer {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
-    format: Option<(f32, IDWriteTextFormat)>,
+    /// The formats for text and for icons, at the given scale.
+    formats: Option<(f32, IDWriteTextFormat, IDWriteTextFormat)>,
     device: Option<Device>,
 }
 
@@ -60,7 +62,7 @@ impl Renderer {
             Ok(Self {
                 d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                 dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
-                format: None,
+                formats: None,
                 device: None,
             })
         }
@@ -123,7 +125,7 @@ impl Renderer {
 
     /// Draws one frame. Returns false if the device was lost and a new frame is needed.
     pub fn draw(&mut self, scene: &Scene) -> Result<bool> {
-        let format = self.text_format(scene.scale)?;
+        let (format, icons) = self.text_formats(scene.scale)?;
         let Some(device) = &self.device else {
             return Ok(false);
         };
@@ -162,6 +164,11 @@ impl Renderer {
 
             if scene.show_slider {
                 self.slider(device, &format, scene);
+                if layout.shelf_button.w > 0.0 {
+                    // The "close pane" and "open pane" icons.
+                    let icon = if scene.is_shelf_open { "\u{E89F}" } else { "\u{E8A0}" };
+                    self.text(device, &icons, icon, layout.shelf_button);
+                }
             }
 
             if let Err(error) = target.EndDraw(None, None) {
@@ -216,27 +223,29 @@ impl Renderer {
         }
     }
 
-    fn text_format(&mut self, scale: f32) -> Result<IDWriteTextFormat> {
-        if let Some((s, format)) = &self.format
+    fn text_formats(&mut self, scale: f32) -> Result<(IDWriteTextFormat, IDWriteTextFormat)> {
+        if let Some((s, text, icons)) = &self.formats
             && *s == scale
         {
-            return Ok(format.clone());
+            return Ok((text.clone(), icons.clone()));
         }
-        let format = unsafe {
+        let create = |font: PCWSTR, size: f32| unsafe {
             let format = self.dwrite.CreateTextFormat(
-                w!("Yu Gothic UI"),
+                font,
                 None,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                14.0 * scale,
+                size * scale,
                 w!("ja-JP"),
             )?;
             format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            format
+            Ok(format)
         };
-        self.format = Some((scale, format.clone()));
-        Ok(format)
+        let text = create(w!("Yu Gothic UI"), 14.0)?;
+        let icons = create(w!("Segoe MDL2 Assets"), 16.0)?;
+        self.formats = Some((scale, text.clone(), icons.clone()));
+        Ok((text, icons))
     }
 }

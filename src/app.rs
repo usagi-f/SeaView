@@ -193,7 +193,7 @@ pub fn run() -> Result<i32> {
             if path.is_some() {
                 show_in_panel(true);
             } else {
-                panel::go_home();
+                panel::restore();
             }
         }
         let _ = ShowWindow(frame, SW_SHOWDEFAULT);
@@ -417,6 +417,7 @@ impl App {
             places: &self.places(),
             matrix: view.matrix(layout.image),
             show_slider: self.is_slider_visible(),
+            is_shelf_open: self.reader.settings.show_shelf,
             page: (marked, self.reader.count()),
             label: &label,
         };
