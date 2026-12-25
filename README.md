@@ -99,13 +99,6 @@ it, together with its license.
 Solid archives and archives inside archives are unpacked to a temporary folder, which is deleted
 when the book is closed.
 
-## Roadmap
-
-1. ~~Basic viewer and speed check~~
-2. ~~Archives, two-page spreads, fullscreen, decoding ahead~~
-3. ~~Bookshelf, drag to move, rotate and zoom, loupe, touch, slideshow~~
-4. ~~SVG, PDF, video, packaging~~
-
 ## Building
 
 Install [Rust](https://rustup.rs/) and the Visual Studio C++ build tools, then run:
