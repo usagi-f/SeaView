@@ -10,6 +10,8 @@ pub struct Settings {
     pub two_pages: bool,
     pub first_alone: bool,
     pub right_to_left: bool,
+    /// Seconds between the pages of a slideshow.
+    pub slideshow_seconds: u32,
 }
 
 impl Default for Settings {
@@ -19,16 +21,13 @@ impl Default for Settings {
             two_pages: false,
             first_alone: false,
             right_to_left: true,
+            slideshow_seconds: 5,
         }
     }
 }
 
 fn file() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(std::env::var_os("APPDATA")?)
-            .join("SeaView")
-            .join("settings.ini"),
-    )
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("SeaView").join("settings.ini"))
 }
 
 impl Settings {
@@ -52,6 +51,11 @@ impl Settings {
             let flag = value.trim().parse::<bool>();
             match (key.trim(), flag) {
                 ("lang", _) => settings.lang = Lang::from_code(value),
+                ("slideshow_seconds", _) => {
+                    if let Ok(seconds @ 1..=3600) = value.trim().parse() {
+                        settings.slideshow_seconds = seconds;
+                    }
+                }
                 ("two_pages", Ok(on)) => settings.two_pages = on,
                 ("first_alone", Ok(on)) => settings.first_alone = on,
                 ("right_to_left", Ok(on)) => settings.right_to_left = on,
@@ -63,8 +67,8 @@ impl Settings {
 
     fn to_text(self) -> String {
         let mut text = format!(
-            "two_pages={}\nfirst_alone={}\nright_to_left={}\n",
-            self.two_pages, self.first_alone, self.right_to_left
+            "two_pages={}\nfirst_alone={}\nright_to_left={}\nslideshow_seconds={}\n",
+            self.two_pages, self.first_alone, self.right_to_left, self.slideshow_seconds
         );
         if let Some(lang) = self.lang {
             text += &format!("lang={}\n", lang.code());
@@ -84,23 +88,15 @@ mod tests {
             two_pages: true,
             first_alone: true,
             right_to_left: false,
+            slideshow_seconds: 30,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
-        assert_eq!(
-            Settings::parse(&Settings::default().to_text()),
-            Settings::default()
-        );
+        assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
     }
 
     #[test]
     fn ignores_what_it_does_not_understand() {
-        let text = "lang=fr\nfuture=1\ntwo_pages=maybe\nno equals sign\nfirst_alone=true\r\n";
-        assert_eq!(
-            Settings::parse(text),
-            Settings {
-                first_alone: true,
-                ..Settings::default()
-            }
-        );
+        let text = "lang=fr\nfuture=1\ntwo_pages=maybe\nno equals sign\nslideshow_seconds=0\nfirst_alone=true\r\n";
+        assert_eq!(Settings::parse(text), Settings { first_alone: true, ..Settings::default() });
     }
 }

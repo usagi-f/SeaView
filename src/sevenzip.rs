@@ -74,25 +74,19 @@ type CreateObject =
 fn library() -> Option<CreateObject> {
     static LIBRARY: OnceLock<Option<CreateObject>> = OnceLock::new();
     *LIBRARY.get_or_init(|| {
-        let beside = std::env::current_exe()
-            .ok()
-            .and_then(|p| Some(p.parent()?.join("7z.dll")));
+        let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("7z.dll")));
         let installed = std::env::var_os("ProgramW6432")
             .or_else(|| std::env::var_os("ProgramFiles"))
             .map(|p| PathBuf::from(p).join("7-Zip").join("7z.dll"));
-        [beside, installed]
-            .into_iter()
-            .flatten()
-            .filter(|p| p.is_absolute())
-            .find_map(|path| {
-                let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-                unsafe {
-                    let module: HMODULE =
-                        LoadLibraryExW(&HSTRING::from(path.as_path()), None, flags).ok()?;
-                    let function = GetProcAddress(module, s!("CreateObject"))?;
-                    Some(std::mem::transmute::<AnyFunction, CreateObject>(function))
-                }
-            })
+        [beside, installed].into_iter().flatten().filter(|p| p.is_absolute()).find_map(|path| {
+            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+            unsafe {
+                let module: HMODULE =
+                    LoadLibraryExW(&HSTRING::from(path.as_path()), None, flags).ok()?;
+                let function = GetProcAddress(module, s!("CreateObject"))?;
+                Some(std::mem::transmute::<AnyFunction, CreateObject>(function))
+            }
+        })
     })
 }
 
@@ -211,11 +205,7 @@ impl IProgress_Impl for ExtractCallback_Impl {
     }
 
     unsafe fn SetCompleted(&self, _completed: *const u64) -> HRESULT {
-        if unsafe { self.sink() }.is_cancelled() {
-            E_ABORT
-        } else {
-            S_OK
-        }
+        if unsafe { self.sink() }.is_cancelled() { E_ABORT } else { S_OK }
     }
 }
 
@@ -292,18 +282,9 @@ impl Archive {
             let result = raw.Open(stream.as_raw(), &(1 << 20), std::ptr::null_mut());
             // S_FALSE means "not an archive of this format", which is not an error code.
             if result != S_OK {
-                return Err(if result == S_FALSE {
-                    E_INVALIDARG
-                } else {
-                    result
-                }
-                .into());
+                return Err(if result == S_FALSE { E_INVALIDARG } else { result }.into());
             }
-            let mut archive = Self {
-                raw,
-                items: Vec::new(),
-                solid: false,
-            };
+            let mut archive = Self { raw, items: Vec::new(), solid: false };
             archive.solid = archive.flag(None, PROP_SOLID);
             let mut count = 0;
             archive.raw.GetNumberOfItems(&mut count).ok()?;
@@ -369,15 +350,10 @@ impl Archive {
         // The callback cannot outlive this call, see `SinkPointer`.
         let sink: *mut (dyn Sink + '_) = sink;
         let sink: *mut dyn Sink = unsafe { std::mem::transmute(sink) };
-        let callback: IArchiveExtractCallback = ExtractCallback {
-            sink: SinkPointer(sink),
-            current: Mutex::new(None),
-        }
-        .into();
+        let callback: IArchiveExtractCallback =
+            ExtractCallback { sink: SinkPointer(sink), current: Mutex::new(None) }.into();
         unsafe {
-            self.raw
-                .Extract(indices.as_ptr(), indices.len() as u32, 0, callback.as_raw())
-                .ok()
+            self.raw.Extract(indices.as_ptr(), indices.len() as u32, 0, callback.as_raw()).ok()
         }
     }
 }

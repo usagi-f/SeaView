@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-const IMAGES: &[&str] = &[
-    "bmp", "dib", "jpg", "jpeg", "jpe", "jfif", "gif", "tif", "tiff", "png", "ico",
-];
+const IMAGES: &[&str] =
+    &["bmp", "dib", "jpg", "jpeg", "jpe", "jfif", "gif", "tif", "tiff", "png", "ico"];
 const ARCHIVES: &[&str] = &["zip", "cbz", "rar", "cbr", "7z", "cb7", "lzh", "lha"];
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -110,16 +109,9 @@ impl Book {
     pub fn open_folder(path: &Path) -> io::Result<(Self, usize)> {
         let path = std::path::absolute(path)?;
         let is_dir = path.metadata()?.is_dir();
-        let dir = if is_dir {
-            path.as_path()
-        } else {
-            path.parent().unwrap_or(&path)
-        };
+        let dir = if is_dir { path.as_path() } else { path.parent().unwrap_or(&path) };
 
-        let page = |path: PathBuf| Page {
-            name: file_name(&path),
-            source: Source::File(path),
-        };
+        let page = |path: PathBuf| Page { name: file_name(&path), source: Source::File(path) };
         let mut pages = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -133,31 +125,18 @@ impl Book {
         if !is_dir {
             // Windows file names are case-insensitive, so the given name may differ in case.
             let name = file_name(&path).to_lowercase();
-            start = pages
-                .iter()
-                .position(|p| p.name.to_lowercase() == name)
-                .unwrap_or_else(|| {
-                    // Not a known extension, but the user asked for it: let the decoder decide.
-                    pages.insert(0, page(path.clone()));
-                    0
-                });
+            start = pages.iter().position(|p| p.name.to_lowercase() == name).unwrap_or_else(|| {
+                // Not a known extension, but the user asked for it: let the decoder decide.
+                pages.insert(0, page(path.clone()));
+                0
+            });
         }
-        Ok((
-            Self {
-                location: dir.into(),
-                pages,
-                ..Self::default()
-            },
-            start,
-        ))
+        Ok((Self { location: dir.into(), pages, ..Self::default() }, start))
     }
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Finds the folder or archive before or after `location` in the folder that holds it.
@@ -170,11 +149,7 @@ pub fn neighbor(location: &Path, forward: bool) -> Option<PathBuf> {
         .filter(|path| path.is_dir() || is_archive(path))
         .map(|path| (file_name(&path), path))
         .filter(|(name, _)| {
-            let wanted = if forward {
-                Ordering::Greater
-            } else {
-                Ordering::Less
-            };
+            let wanted = if forward { Ordering::Greater } else { Ordering::Less };
             natural_cmp(name, &current) == wanted
         })
         .min_by(|a, b| {
@@ -192,10 +167,7 @@ mod tests {
     fn orders_numbers_by_value() {
         let mut names = vec!["p10.png", "P2.png", "p1.png", "p02.png", "a.png", "p1b.png"];
         names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(
-            names,
-            ["a.png", "p1.png", "p1b.png", "P2.png", "p02.png", "p10.png"]
-        );
+        assert_eq!(names, ["a.png", "p1.png", "p1b.png", "P2.png", "p02.png", "p10.png"]);
     }
 
     #[test]
@@ -236,13 +208,7 @@ mod tests {
         let open = |path: &Path| {
             let (book, start) = Book::open_folder(path).unwrap();
             assert_eq!(book.location, dir);
-            (
-                book.pages
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .collect::<Vec<_>>(),
-                start,
-            )
+            (book.pages.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), start)
         };
         let names = ["1.jpg", "2.PNG", "10.png"].map(String::from).to_vec();
         assert_eq!(open(&dir), (names.clone(), 0));

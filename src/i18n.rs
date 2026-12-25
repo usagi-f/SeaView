@@ -14,6 +14,14 @@ pub struct Text {
     pub jump: &'static str,
     pub view: &'static str,
     pub fullscreen: &'static str,
+    pub slideshow: &'static str,
+    pub interval: &'static str,
+    pub seconds: &'static str,
+    pub zoom_in: &'static str,
+    pub zoom_out: &'static str,
+    pub rotate_left: &'static str,
+    pub rotate_right: &'static str,
+    pub reset_view: &'static str,
     pub page: &'static str,
     pub one_page: &'static str,
     pub two_pages: &'static str,
@@ -45,6 +53,14 @@ const EN: Text = Text {
     jump: "&Jump",
     view: "&View",
     fullscreen: "&Full Screen\tF11",
+    slideshow: "&Slideshow\tF5",
+    interval: "Slideshow &Interval",
+    seconds: "seconds",
+    zoom_in: "Zoom &In\tCtrl++",
+    zoom_out: "Zoom &Out\tCtrl+-",
+    rotate_left: "Rotate &Left\tCtrl+L",
+    rotate_right: "Rotate &Right\tCtrl+R",
+    reset_view: "Reset &View\tCtrl+0",
     page: "&Page",
     one_page: "&One Page\tCtrl+1",
     two_pages: "&Two Pages\tCtrl+2",
@@ -76,6 +92,14 @@ const JA: Text = Text {
     jump: "移動(&J)",
     view: "表示(&V)",
     fullscreen: "フルスクリーン(&F)\tF11",
+    slideshow: "スライドショー(&S)\tF5",
+    interval: "スライドショーの間隔(&T)",
+    seconds: "秒",
+    zoom_in: "拡大(&I)\tCtrl++",
+    zoom_out: "縮小(&O)\tCtrl+-",
+    rotate_left: "左に回転(&L)\tCtrl+L",
+    rotate_right: "右に回転(&R)\tCtrl+R",
+    reset_view: "表示をリセット(&V)\tCtrl+0",
     page: "ページ(&P)",
     one_page: "1ページ表示(&O)\tCtrl+1",
     two_pages: "見開き表示(&T)\tCtrl+2",
@@ -125,11 +149,7 @@ impl Lang {
     /// Picks the language for a Windows LANGID; its low 10 bits are the primary language.
     pub fn from_langid(id: u16) -> Self {
         const LANG_JAPANESE: u16 = 0x11;
-        if id & 0x3ff == LANG_JAPANESE {
-            Lang::Ja
-        } else {
-            Lang::En
-        }
+        if id & 0x3ff == LANG_JAPANESE { Lang::Ja } else { Lang::En }
     }
 }
 

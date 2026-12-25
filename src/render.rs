@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{Interface, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Scene<'a> {
     pub layout: Layout,
@@ -16,6 +17,8 @@ pub struct Scene<'a> {
     pub message: Option<&'a str>,
     /// Where each uploaded page goes.
     pub places: &'a [Rect],
+    /// Moves, zooms and turns the pages, see `View::matrix`.
+    pub matrix: [f32; 6],
     pub show_slider: bool,
     /// Current page and page count.
     pub page: (usize, usize),
@@ -38,32 +41,17 @@ struct Device {
 }
 
 const fn gray(v: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F {
-        r: v,
-        g: v,
-        b: v,
-        a: 1.0,
-    }
+    D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }
 }
 
 const BACKGROUND: D2D1_COLOR_F = gray(0.0);
 const BAR: D2D1_COLOR_F = gray(0.13);
 const TRACK: D2D1_COLOR_F = gray(0.35);
 const TEXT: D2D1_COLOR_F = gray(0.85);
-const ACCENT: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 0.25,
-    g: 0.65,
-    b: 0.95,
-    a: 1.0,
-};
+const ACCENT: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.25, g: 0.65, b: 0.95, a: 1.0 };
 
 fn rect(r: Rect) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: r.x,
-        top: r.y,
-        right: r.x + r.w,
-        bottom: r.y + r.h,
-    }
+    D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
 }
 
 impl Renderer {
@@ -87,11 +75,7 @@ impl Renderer {
         unsafe {
             // 96 DPI makes one Direct2D unit equal one physical pixel.
             let target = self.d2d.CreateHwndRenderTarget(
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                },
+                &D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() },
                 &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                     hwnd,
                     pixelSize: D2D_SIZE_U { width, height },
@@ -99,12 +83,8 @@ impl Renderer {
                 },
             )?;
             let brush = target.CreateSolidColorBrush(&TEXT, None)?;
-            self.device = Some(Device {
-                context: target.cast().ok(),
-                target,
-                brush,
-                images: Vec::new(),
-            });
+            self.device =
+                Some(Device { context: target.cast().ok(), target, brush, images: Vec::new() });
         }
         Ok(true)
     }
@@ -132,15 +112,10 @@ impl Renderer {
             dpiY: 96.0,
         };
         for p in pages {
-            let size = D2D_SIZE_U {
-                width: p.width,
-                height: p.height,
-            };
+            let size = D2D_SIZE_U { width: p.width, height: p.height };
             let data = p.data.as_ptr().cast();
             device.images.push(unsafe {
-                device
-                    .target
-                    .CreateBitmap(size, Some(data), p.width * 4, &properties)?
+                device.target.CreateBitmap(size, Some(data), p.width * 4, &properties)?
             });
         }
         Ok(())
@@ -158,6 +133,8 @@ impl Renderer {
             target.BeginDraw();
             target.Clear(Some(&BACKGROUND));
 
+            let [m11, m12, m21, m22, m31, m32] = scene.matrix;
+            target.SetTransform(&Matrix3x2 { m11, m12, m21, m22, m31, m32 });
             for (image, place) in device.images.iter().zip(scene.places) {
                 let to = rect(*place);
                 match &device.context {
@@ -178,6 +155,7 @@ impl Renderer {
                     ),
                 }
             }
+            target.SetTransform(&Matrix3x2 { m11: 1.0, m22: 1.0, ..Default::default() });
             if let Some(message) = scene.message {
                 self.text(device, &format, message, layout.image);
             }
@@ -214,10 +192,7 @@ impl Renderer {
             target.FillRectangle(&rect(layout.read_part(index, count)), brush);
             let radius = 6.0 * scene.scale;
             let thumb = D2D1_ELLIPSE {
-                point: windows_numerics::Vector2 {
-                    x: layout.thumb_x(index, count),
-                    y: track.y + track.h / 2.0,
-                },
+                point: Vector2 { x: layout.thumb_x(index, count), y: track.y + track.h / 2.0 },
                 radiusX: radius,
                 radiusY: radius,
             };

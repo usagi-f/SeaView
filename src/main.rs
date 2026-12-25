@@ -4,10 +4,12 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod book;
+mod gesture;
 mod i18n;
 mod layout;
 mod settings;
 mod spread;
+mod view;
 
 #[cfg(windows)]
 mod app;

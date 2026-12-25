@@ -52,9 +52,7 @@ impl Bench {
         self.turns.sort();
         let at = |q: f64| {
             let last = self.turns.len().saturating_sub(1) as f64;
-            self.turns
-                .get((last * q).round() as usize)
-                .map_or(0.0, |d| ms(*d))
+            self.turns.get((last * q).round() as usize).map_or(0.0, |d| ms(*d))
         };
         let (working_set, peak) = memory();
         let text = format!(
@@ -83,10 +81,7 @@ fn since_process_start() -> Duration {
     // FILETIME counts 100 ns units since 1601; Unix time starts 11,644,473,600 s later.
     let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
     let created = Duration::from_nanos((ticks - 116_444_736_000_000_000) * 100);
-    std::time::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .saturating_sub(created)
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default().saturating_sub(created)
 }
 
 fn memory() -> (f64, f64) {
