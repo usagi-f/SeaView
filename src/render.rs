@@ -190,7 +190,8 @@ impl Renderer {
                 device.brush.SetColor(&ACCENT);
                 target.FillRectangle(
                     &rect(Rect {
-                        w: x - track.x,
+                        x,
+                        w: track.x + track.w - x,
                         ..track
                     }),
                     &device.brush,

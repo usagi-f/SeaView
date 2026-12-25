@@ -77,14 +77,15 @@ impl Layout {
         }
     }
 
+    /// The slider runs from right to left, like the default page keys.
     pub fn page_at(&self, x: f32, pages: usize) -> usize {
         let last = pages.saturating_sub(1) as f32;
-        (((x - self.track.x) / self.track.w).clamp(0.0, 1.0) * last).round() as usize
+        (((self.track.x + self.track.w - x) / self.track.w).clamp(0.0, 1.0) * last).round() as usize
     }
 
     pub fn thumb_x(&self, index: usize, pages: usize) -> f32 {
         let last = pages.saturating_sub(1).max(1) as f32;
-        self.track.x + self.track.w * index as f32 / last
+        self.track.x + self.track.w * (1.0 - index as f32 / last)
     }
 }
 
@@ -140,8 +141,8 @@ mod tests {
         for page in 0..37 {
             assert_eq!(layout.page_at(layout.thumb_x(page, 37), 37), page);
         }
-        assert_eq!(layout.page_at(-50.0, 37), 0);
-        assert_eq!(layout.page_at(9999.0, 37), 36);
+        assert_eq!(layout.page_at(-50.0, 37), 36);
+        assert_eq!(layout.page_at(9999.0, 37), 0);
         assert_eq!(layout.page_at(10.0, 0), 0);
     }
 
