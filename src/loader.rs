@@ -19,6 +19,8 @@ pub struct Key {
     pub book: u64,
     pub page: usize,
     pub fit: Fit,
+    /// How many times the page is magnified at most.
+    pub detail: u32,
 }
 
 pub struct Job {
@@ -69,12 +71,7 @@ impl Loader {
         let mut state = self.shared.state.lock().unwrap();
         // Dropping a job can close an archive, so do it after releasing the lock.
         let old = std::mem::replace(&mut state.queue, jobs);
-        let State {
-            queue,
-            running,
-            done,
-            ..
-        } = &mut *state;
+        let State { queue, running, done, .. } = &mut *state;
         queue.retain(|job| !running.contains(&job.key) && done.iter().all(|d| d.key != job.key));
         drop(state);
         drop(old);
@@ -112,7 +109,7 @@ fn run(shared: &Shared, hwnd: HWND) {
         drop(state);
 
         let result = match &factory {
-            Ok(factory) => decode(factory, &source, key.fit),
+            Ok(factory) => decode(factory, &source, key.fit, key.detail),
             Err(error) => Err(error.clone()),
         };
         drop(source);

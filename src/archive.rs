@@ -92,20 +92,10 @@ impl Container {
     }
 
     fn extract_one(&self, index: u32, writer: Box<dyn Write + Send>) -> io::Result<()> {
-        let mut sink = One {
-            writer: Some(writer),
-            ok: false,
-            cancelled: &self.cancelled,
-        };
+        let mut sink = One { writer: Some(writer), ok: false, cancelled: &self.cancelled };
         let archive = self.archive.lock().unwrap();
-        archive
-            .extract(&[index], &mut sink)
-            .map_err(io::Error::other)?;
-        if sink.ok {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::InvalidData.into())
-        }
+        archive.extract(&[index], &mut sink).map_err(io::Error::other)?;
+        if sink.ok { Ok(()) } else { Err(io::ErrorKind::InvalidData.into()) }
     }
 
     /// Waits until an entry of a solid archive has been unpacked.
@@ -131,11 +121,7 @@ impl Container {
         let solid = self.solid.as_ref().unwrap();
         let mut indices: Vec<u32> = self.entries.iter().map(|e| e.1).collect();
         indices.sort_unstable();
-        let mut sink = All {
-            container: self,
-            solid,
-            path: PathBuf::new(),
-        };
+        let mut sink = All { container: self, solid, path: PathBuf::new() };
         // On an error, the pages unpacked so far stay readable.
         let _ = self.archive.lock().unwrap().extract(&indices, &mut sink);
         solid.state.lock().unwrap().finished = true;
@@ -168,9 +154,7 @@ struct One<'a> {
 
 impl Sink for One<'_> {
     fn begin(&mut self, _index: u32) -> io::Result<Box<dyn Write + Send>> {
-        self.writer
-            .take()
-            .ok_or_else(|| io::ErrorKind::Other.into())
+        self.writer.take().ok_or_else(|| io::ErrorKind::Other.into())
     }
 
     fn end(&mut self, _index: u32, ok: bool) {
@@ -231,10 +215,7 @@ fn list_container(
     for (path, index) in &container.entries {
         let name = format!("{prefix}{path}");
         if !is_archive(Path::new(path)) {
-            batch.push(Page {
-                name,
-                source: Source::Entry(container.clone(), *index),
-            });
+            batch.push(Page { name, source: Source::Entry(container.clone(), *index) });
             continue;
         }
         if depth == MAX_DEPTH || container.cancelled.load(Relaxed) {
@@ -261,17 +242,12 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
     }
 
     fn pages(name: &str) -> io::Result<Vec<Page>> {
         let mut pages = Vec::new();
-        list(&fixture(name), &Arc::default(), &mut |batch| {
-            pages.extend(batch)
-        })?;
+        list(&fixture(name), &Arc::default(), &mut |batch| pages.extend(batch))?;
         Ok(pages)
     }
 
@@ -280,28 +256,16 @@ mod tests {
     }
 
     fn read(page: &Page) -> io::Result<Vec<u8>> {
-        let Source::Entry(container, index) = &page.source else {
-            panic!("not an entry")
-        };
+        let Source::Entry(container, index) = &page.source else { panic!("not an entry") };
         container.read(*index)
     }
 
     #[test]
     fn reads_every_archive_format() {
         let expected = std::fs::read(fixture("basic.png")).unwrap();
-        for name in [
-            "book.zip",
-            "book.7z",
-            "book.rar",
-            "book.lzh",
-            "zip-inside.cbr",
-        ] {
+        for name in ["book.zip", "book.7z", "book.rar", "book.lzh", "zip-inside.cbr"] {
             let pages = pages(name).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(
-                names(&pages),
-                ["1.png", "2.png", "10.png", "sub/3.png"],
-                "{name}"
-            );
+            assert_eq!(names(&pages), ["1.png", "2.png", "10.png", "sub/3.png"], "{name}");
             // Backwards, which is the hard direction for a solid archive.
             for page in pages.iter().rev() {
                 assert!(read(page).unwrap() == expected, "{name}: {}", page.name);
@@ -347,9 +311,7 @@ mod tests {
     fn removes_temporary_files() {
         let pages = pages("book.7z").unwrap();
         read(&pages[0]).unwrap();
-        let Source::Entry(container, _) = &pages[0].source else {
-            panic!()
-        };
+        let Source::Entry(container, _) = &pages[0].source else { panic!() };
         let dir = container.temp.path().to_path_buf();
         assert!(dir.exists());
         drop(pages);

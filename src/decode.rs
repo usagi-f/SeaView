@@ -21,11 +21,16 @@ pub fn factory() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
-/// Decodes one page at the size at which it is shown.
+/// Decodes one page at the size at which it is shown, or `detail` times that size.
 ///
 /// Asking for the final size up front is much faster than scaling later, because the JPEG
 /// decoder can skip most of its work, and it keeps memory use independent of the image size.
-pub fn decode(factory: &IWICImagingFactory, source: &Source, fit: Fit) -> Result<Pixels> {
+pub fn decode(
+    factory: &IWICImagingFactory,
+    source: &Source,
+    fit: Fit,
+    detail: u32,
+) -> Result<Pixels> {
     // Declared first, so that it outlives the decoder that reads from it.
     let bytes;
     unsafe {
@@ -56,7 +61,7 @@ pub fn decode(factory: &IWICImagingFactory, source: &Source, fit: Fit) -> Result
         let mut stored = (0, 0);
         frame.GetSize(&mut stored.0, &mut stored.1)?;
         let full_size = turn(stored);
-        let (width, height) = fit.page_size(full_size);
+        let (width, height) = fit.decode_size(full_size, detail);
         let scaled = turn((width, height));
 
         let mut source: IWICBitmapSource = frame.cast()?;
@@ -88,12 +93,7 @@ pub fn decode(factory: &IWICImagingFactory, source: &Source, fit: Fit) -> Result
         let stride = width as usize * 4;
         let mut data = vec![0; stride * height as usize];
         source.CopyPixels(std::ptr::null(), stride as u32, &mut data)?;
-        Ok(Pixels {
-            full_size,
-            width,
-            height,
-            data,
-        })
+        Ok(Pixels { full_size, width, height, data })
     }
 }
 
@@ -149,18 +149,9 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
         let source = Source::File(dir.join(name));
-        decode(
-            &factory()?,
-            &source,
-            Fit {
-                area,
-                two_pages: false,
-            },
-        )
+        decode(&factory()?, &source, Fit { area, two_pages: false }, 1)
     }
 
     /// Checks one pixel (BGRA), allowing for lossy compression.
@@ -176,14 +167,8 @@ mod tests {
 
     #[test]
     fn decodes_every_format_upright() {
-        for name in [
-            "basic.png",
-            "basic.bmp",
-            "basic.gif",
-            "basic.tiff",
-            "basic.jpg",
-            "exif6.jpg",
-        ] {
+        for name in ["basic.png", "basic.bmp", "basic.gif", "basic.tiff", "basic.jpg", "exif6.jpg"]
+        {
             let p = decode_fixture(name, (800, 600)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!((p.width, p.height), (40, 20), "{name}");
             assert_pixel(&p, 5, 10, RED, name);

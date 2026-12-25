@@ -41,6 +41,23 @@ impl Fit {
         let halved = self.two_pages && !is_wide(image);
         fit_size(image, (if halved { width / 2 } else { width }, height))
     }
+
+    /// The size to decode a page at, when it is magnified up to `detail` times.
+    pub fn decode_size(&self, image: (u32, u32), detail: u32) -> (u32, u32) {
+        // The largest texture that every Direct3D 11 GPU supports.
+        const MAX_SIDE: u32 = 16384;
+        // Keeps huge images from using up the memory. This is 160 MB per page.
+        const MAX_PIXELS: f64 = 40e6;
+        let (width, height) = self.page_size(image);
+        let grow = |side: u32| side.saturating_mul(detail).min(MAX_SIDE);
+        let size = fit_size(image, (grow(width), grow(height)));
+        let excess = size.0 as f64 * size.1 as f64 / MAX_PIXELS;
+        if detail == 1 || excess <= 1.0 {
+            return size;
+        }
+        let shrink = |side: u32| (side as f64 / excess.sqrt()) as u32;
+        fit_size(image, (shrink(size.0), shrink(size.1)))
+    }
 }
 
 /// Places pages of the given sizes side by side in the middle of the area. They are put on
@@ -51,18 +68,9 @@ pub fn place(sizes: &[(u32, u32)], area: Rect, right_to_left: bool) -> Vec<Rect>
     let mut offset = 0.0;
     let place_one = |&(w, h): &(u32, u32)| {
         let (w, h) = (w as f32, h as f32);
-        let x = if right_to_left {
-            left + total as f32 - offset - w
-        } else {
-            left + offset
-        };
+        let x = if right_to_left { left + total as f32 - offset - w } else { left + offset };
         offset += w;
-        Rect {
-            x,
-            y: (area.y + (area.h - h) / 2.0).floor(),
-            w,
-            h,
-        }
+        Rect { x, y: (area.y + (area.h - h) / 2.0).floor(), w, h }
     };
     sizes.iter().map(place_one).collect()
 }
@@ -91,30 +99,15 @@ impl Layout {
         let label = 110.0 * dpi_scale;
         let top = height - bar;
         Self {
-            image: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: width,
-                h: if fullscreen { height } else { top },
-            },
-            slider: Rect {
-                x: 0.0,
-                y: top,
-                w: width,
-                h: bar,
-            },
+            image: Rect { x: 0.0, y: 0.0, w: width, h: if fullscreen { height } else { top } },
+            slider: Rect { x: 0.0, y: top, w: width, h: bar },
             track: Rect {
                 x: pad,
                 y: top + bar / 2.0 - dpi_scale,
                 w: (width - label - pad * 2.0).max(1.0),
                 h: 2.0 * dpi_scale,
             },
-            label: Rect {
-                x: (width - label).max(0.0),
-                y: top,
-                w: label.min(width),
-                h: bar,
-            },
+            label: Rect { x: (width - label).max(0.0), y: top, w: label.min(width), h: bar },
             right_to_left,
         }
     }
@@ -122,21 +115,13 @@ impl Layout {
     pub fn page_at(&self, x: f32, pages: usize) -> usize {
         let last = pages.saturating_sub(1) as f32;
         let position = ((x - self.track.x) / self.track.w).clamp(0.0, 1.0);
-        let position = if self.right_to_left {
-            1.0 - position
-        } else {
-            position
-        };
+        let position = if self.right_to_left { 1.0 - position } else { position };
         (position * last).round() as usize
     }
 
     pub fn thumb_x(&self, index: usize, pages: usize) -> f32 {
         let position = index as f32 / pages.saturating_sub(1).max(1) as f32;
-        let position = if self.right_to_left {
-            1.0 - position
-        } else {
-            position
-        };
+        let position = if self.right_to_left { 1.0 - position } else { position };
         self.track.x + self.track.w * position
     }
 
@@ -145,16 +130,9 @@ impl Layout {
         let x = self.thumb_x(index, pages);
         let end = self.track.x + self.track.w;
         if self.right_to_left {
-            Rect {
-                x,
-                w: end - x,
-                ..self.track
-            }
+            Rect { x, w: end - x, ..self.track }
         } else {
-            Rect {
-                w: x - self.track.x,
-                ..self.track
-            }
+            Rect { w: x - self.track.x, ..self.track }
         }
     }
 }
@@ -163,12 +141,7 @@ impl Layout {
 mod tests {
     use super::*;
 
-    const AREA: Rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: 800.0,
-        h: 600.0,
-    };
+    const AREA: Rect = Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
@@ -184,25 +157,28 @@ mod tests {
 
     #[test]
     fn halves_the_area_for_portrait_pages_only() {
-        let fit = Fit {
-            area: (800, 600),
-            two_pages: true,
-        };
+        let fit = Fit { area: (800, 600), two_pages: true };
         assert_eq!(fit.page_size((1000, 1000)), (400, 400));
         assert_eq!(fit.page_size((1600, 600)), (800, 300));
-        let fit = Fit {
-            two_pages: false,
-            ..fit
-        };
+        let fit = Fit { two_pages: false, ..fit };
         assert_eq!(fit.page_size((1000, 1000)), (600, 600));
     }
 
     #[test]
+    fn decodes_more_pixels_when_magnified() {
+        let fit = Fit { area: (800, 600), two_pages: false };
+        assert_eq!(fit.decode_size((6000, 4000), 1), fit.page_size((6000, 4000)));
+        assert_eq!(fit.decode_size((6000, 4000), 2), (1599, 1066));
+        // Never more than the image has, or than fits into memory.
+        assert_eq!(fit.decode_size((1000, 1000), 8), (1000, 1000));
+        let (width, height) = fit.decode_size((30_000, 20_000), 64);
+        assert!(width * height <= 40_000_000 && width > 7000, "{width}x{height}");
+        assert!(fit.decode_size((100_000, 1000), 64).0 <= 16384);
+    }
+
+    #[test]
     fn centers_a_single_page() {
-        assert_eq!(
-            place(&[(101, 100)], AREA, true),
-            [rect(349.0, 250.0, 101.0, 100.0)]
-        );
+        assert_eq!(place(&[(101, 100)], AREA, true), [rect(349.0, 250.0, 101.0, 100.0)]);
     }
 
     #[test]
@@ -210,17 +186,11 @@ mod tests {
         let sizes = [(200, 600), (300, 500)];
         assert_eq!(
             place(&sizes, AREA, false),
-            [
-                rect(150.0, 0.0, 200.0, 600.0),
-                rect(350.0, 50.0, 300.0, 500.0)
-            ]
+            [rect(150.0, 0.0, 200.0, 600.0), rect(350.0, 50.0, 300.0, 500.0)]
         );
         assert_eq!(
             place(&sizes, AREA, true),
-            [
-                rect(450.0, 0.0, 200.0, 600.0),
-                rect(150.0, 50.0, 300.0, 500.0)
-            ]
+            [rect(450.0, 0.0, 200.0, 600.0), rect(150.0, 50.0, 300.0, 500.0)]
         );
     }
 

@@ -36,6 +36,8 @@ pub struct Reader {
     loader: Loader,
     pub settings: Settings,
     fit: Fit,
+    /// How many times the pages on screen are magnified, rounded up to a power of two.
+    detail: u32,
 }
 
 impl Reader {
@@ -49,10 +51,8 @@ impl Reader {
             cache: HashMap::new(),
             loader,
             settings,
-            fit: Fit {
-                area: (0, 0),
-                two_pages: settings.two_pages,
-            },
+            fit: Fit { area: (0, 0), two_pages: settings.two_pages },
+            detail: 1,
         }
     }
 
@@ -91,9 +91,7 @@ impl Reader {
     }
 
     pub fn sizes(&self) -> Vec<(u32, u32)> {
-        self.pixels()
-            .map(|(_, p)| self.fit.page_size(p.full_size))
-            .collect()
+        self.pixels().map(|(_, p)| self.fit.page_size(p.full_size)).collect()
     }
 
     pub fn open(&mut self, book: Book, start: usize, status: Status) {
@@ -117,11 +115,7 @@ impl Reader {
         if book_id == self.book_id {
             self.book.is_listing = false;
             if self.count() == 0 {
-                self.status = if ok {
-                    Status::NoImages
-                } else {
-                    Status::OpenFailed
-                };
+                self.status = if ok { Status::NoImages } else { Status::OpenFailed };
             }
         }
     }
@@ -138,6 +132,24 @@ impl Reader {
     pub fn resize(&mut self, area: (u32, u32)) {
         self.fit.area = area;
         self.refresh();
+    }
+
+    /// Has the pages on screen decoded with enough pixels for this zoom.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        // An almost unnoticeable zoom is not worth decoding everything again.
+        let detail = ((zoom - 0.05).ceil().max(1.0) as u32).next_power_of_two();
+        if self.detail != detail {
+            self.detail = detail;
+            self.refresh();
+        }
+    }
+
+    /// The zoom at which the pages on screen have their original size.
+    pub fn original_zoom(&self) -> f32 {
+        let ratio = |(_, p): (usize, &Pixels)| {
+            p.full_size.0 as f32 / self.fit.page_size(p.full_size).0 as f32
+        };
+        self.pixels().map(ratio).fold(1.0, f32::max)
     }
 
     pub fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
@@ -160,12 +172,7 @@ impl Reader {
         // A page that cannot be decoded gets the message area for itself.
         let wide = |page: usize| {
             let loaded = self.cache.get(&page)?;
-            Some(
-                loaded
-                    .result
-                    .as_ref()
-                    .map_or(true, |p| is_wide(p.full_size)),
-            )
+            Some(loaded.result.as_ref().map_or(true, |p| is_wide(p.full_size)))
         };
         let ready = spread::resolve(self.anchor, count, options, wide)
             .ok()
@@ -173,12 +180,12 @@ impl Reader {
         if let Some(range) = ready {
             self.anchor = Anchor::StartingAt(range.start);
             let broken = range.clone().any(|page| self.cache[&page].result.is_err());
-            self.status = if broken {
-                Status::Broken
-            } else {
-                Status::Pages
-            };
-            self.shown = range;
+            self.status = if broken { Status::Broken } else { Status::Pages };
+            if self.shown != range {
+                self.shown = range;
+                // Other pages start without magnification.
+                self.detail = 1;
+            }
         } else if self.shown.is_empty() {
             self.status = Status::Loading;
         }
@@ -188,29 +195,24 @@ impl Reader {
             return;
         }
         let wanted = spread::wanted(self.anchor, count, options.two_pages);
-        self.cache
-            .retain(|page, _| wanted.contains(page) || self.shown.contains(page));
+        self.cache.retain(|page, _| wanted.contains(page) || self.shown.contains(page));
+        let detail = |page: usize| if self.shown.contains(&page) { self.detail } else { 1 };
         let is_current = |page: &usize| match self.cache.get(page).map(|l| &l.result) {
             // Pages scaled for another window size are used until the new ones are ready.
-            Some(Ok(p)) => self.fit.page_size(p.full_size) == (p.width, p.height),
+            Some(Ok(p)) => {
+                let wanted = self.fit.decode_size(p.full_size, detail(*page));
+                // After zooming out, the pages on screen may keep their extra pixels.
+                let keep_extra = self.shown.contains(page) && p.width > wanted.0;
+                (p.width, p.height) == wanted || keep_extra
+            }
             Some(Err(_)) => true,
             None => false,
         };
         let job = |page: usize| Job {
-            key: Key {
-                book: self.book_id,
-                page,
-                fit: self.fit,
-            },
+            key: Key { book: self.book_id, page, fit: self.fit, detail: detail(page) },
             source: self.book.pages[page].source.clone(),
         };
-        self.loader.set_jobs(
-            wanted
-                .into_iter()
-                .filter(|p| !is_current(p))
-                .map(job)
-                .collect(),
-        );
+        self.loader.set_jobs(wanted.into_iter().filter(|p| !is_current(p)).map(job).collect());
     }
 
     fn move_to(&mut self, anchor: Anchor) -> bool {

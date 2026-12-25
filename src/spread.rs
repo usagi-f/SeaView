@@ -61,12 +61,7 @@ pub fn wanted(anchor: Anchor, count: usize, two_pages: bool) -> Vec<usize> {
     }
     let ahead = start + step..start + step * 3;
     let behind = (start.saturating_sub(step)..start).rev();
-    current
-        .into_iter()
-        .chain(ahead)
-        .chain(behind)
-        .filter(|i| *i < count)
-        .collect()
+    current.into_iter().chain(ahead).chain(behind).filter(|i| *i < count).collect()
 }
 
 #[cfg(test)]
@@ -74,18 +69,9 @@ mod tests {
     use super::*;
     use Anchor::*;
 
-    const TWO: Options = Options {
-        two_pages: true,
-        first_alone: false,
-    };
-    const COVER: Options = Options {
-        two_pages: true,
-        first_alone: true,
-    };
-    const ONE: Options = Options {
-        two_pages: false,
-        first_alone: true,
-    };
+    const TWO: Options = Options { two_pages: true, first_alone: false };
+    const COVER: Options = Options { two_pages: true, first_alone: true };
+    const ONE: Options = Options { two_pages: false, first_alone: true };
 
     /// Page 4 is wide, and page 7 has not been decoded.
     fn wide(page: usize) -> Option<bool> {
@@ -122,10 +108,7 @@ mod tests {
     fn asks_for_pages_that_are_needed() {
         assert_eq!(resolve(StartingAt(6), 10, TWO, wide), Err(7));
         assert_eq!(resolve(EndingAt(8), 10, TWO, wide), Err(7));
-        assert_eq!(
-            resolve(StartingAt(4), 10, TWO, |p| (p == 4).then_some(true)),
-            Ok(4..5)
-        );
+        assert_eq!(resolve(StartingAt(4), 10, TWO, |p| (p == 4).then_some(true)), Ok(4..5));
     }
 
     #[test]

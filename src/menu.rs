@@ -18,6 +18,17 @@ pub const NEXT_BOOK: u32 = 205;
 pub const LANG_EN: u32 = 300;
 pub const LANG_JA: u32 = 301;
 pub const FULLSCREEN: u32 = 400;
+pub const BOOKSHELF: u32 = 407;
+pub const SLIDESHOW: u32 = 401;
+pub const ZOOM_IN: u32 = 402;
+pub const ZOOM_OUT: u32 = 403;
+pub const ROTATE_LEFT: u32 = 404;
+pub const ROTATE_RIGHT: u32 = 405;
+pub const RESET_VIEW: u32 = 406;
+/// The first of the commands for `INTERVALS`.
+pub const INTERVAL: u32 = 410;
+/// The slideshow intervals to choose from, in seconds.
+pub const INTERVALS: [u32; 5] = [2, 3, 5, 10, 30];
 pub const ONE_PAGE: u32 = 500;
 pub const TWO_PAGES: u32 = 501;
 pub const FIRST_ALONE: u32 = 502;
@@ -50,28 +61,43 @@ fn choose(menu: HMENU, first: u32, second: u32, is_second: bool) -> Result<()> {
     unsafe { CheckMenuRadioItem(menu, first, second, current, MF_BYCOMMAND.0) }
 }
 
-pub fn build(settings: &Settings) -> Result<HMENU> {
+pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
     let lang = language(settings);
     let t = lang.text();
     // The keys that turn pages follow the reading direction.
-    let (left, right) = if lang == Lang::Ja {
-        ("←", "→")
-    } else {
-        ("Left", "Right")
-    };
-    let (next, prev) = if settings.right_to_left {
-        (left, right)
-    } else {
-        (right, left)
-    };
+    let (left, right) = if lang == Lang::Ja { ("←", "→") } else { ("Left", "Right") };
+    let (next, prev) = if settings.right_to_left { (left, right) } else { (right, left) };
 
-    let file = popup(&[
-        (OPEN, t.open),
-        (OPEN_FOLDER, t.open_folder),
+    let file = popup(&[(OPEN, t.open), (OPEN_FOLDER, t.open_folder), (0, ""), (EXIT, t.exit)])?;
+    let labels = INTERVALS.map(|seconds| format!("{seconds} {}", t.seconds));
+    let items: Vec<_> = (INTERVAL..).zip(labels.iter().map(String::as_str)).collect();
+    let interval = popup(&items)?;
+    let view = popup(&[
+        (BOOKSHELF, t.bookshelf),
+        (FULLSCREEN, t.fullscreen),
         (0, ""),
-        (EXIT, t.exit),
+        (ZOOM_IN, t.zoom_in),
+        (ZOOM_OUT, t.zoom_out),
+        (ROTATE_LEFT, t.rotate_left),
+        (ROTATE_RIGHT, t.rotate_right),
+        (RESET_VIEW, t.reset_view),
+        (0, ""),
+        (SLIDESHOW, t.slideshow),
     ])?;
-    let view = popup(&[(FULLSCREEN, t.fullscreen)])?;
+    unsafe {
+        AppendMenuW(view, MF_POPUP, interval.0 as usize, &HSTRING::from(t.interval))?;
+        for (id, seconds) in (INTERVAL..).zip(INTERVALS) {
+            if seconds == settings.slideshow_seconds {
+                CheckMenuItem(interval, id, MF_CHECKED.0);
+            }
+        }
+        if settings.show_shelf {
+            CheckMenuItem(view, BOOKSHELF, MF_CHECKED.0);
+        }
+        if slideshow {
+            CheckMenuItem(view, SLIDESHOW, MF_CHECKED.0);
+        }
+    }
     let jump = popup(&[
         (PREV, &format!("{}\t{prev}", t.prev)),
         (NEXT, &format!("{}\t{next}", t.next)),
@@ -102,22 +128,18 @@ pub fn build(settings: &Settings) -> Result<HMENU> {
 
     unsafe {
         let bar = CreateMenu()?;
-        for (menu, label) in [
-            (file, t.file),
-            (view, t.view),
-            (jump, t.jump),
-            (page, t.page),
-            (option, t.option),
-        ] {
+        for (menu, label) in
+            [(file, t.file), (view, t.view), (jump, t.jump), (page, t.page), (option, t.option)]
+        {
             AppendMenuW(bar, MF_POPUP, menu.0 as usize, &HSTRING::from(label))?;
         }
         Ok(bar)
     }
 }
 
-/// Replaces the menu bar of a window, or removes it.
-pub fn replace(hwnd: windows::Win32::Foundation::HWND, settings: Option<&Settings>) {
-    let menu = settings.and_then(|settings| build(settings).ok());
+/// Replaces the menu bar of a window, or removes it. The flag tells if a slideshow runs.
+pub fn replace(hwnd: windows::Win32::Foundation::HWND, settings: Option<(&Settings, bool)>) {
+    let menu = settings.and_then(|(settings, slideshow)| build(settings, slideshow).ok());
     unsafe {
         let old = GetMenu(hwnd);
         let _ = SetMenu(hwnd, menu);

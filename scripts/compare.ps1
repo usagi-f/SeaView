@@ -3,9 +3,10 @@
 Compares image viewers by watching the screen, so every viewer is measured the same way.
 
 .DESCRIPTION
-Each test image has a solid color patch in its center. The script starts a viewer, or presses
-the Left key (next page), and waits until the color at the center of the window changes to the
-expected one. Do not touch the mouse or keyboard while it runs.
+Each test image has a large solid color patch in its center. The script starts a viewer, or
+presses the Left key (next page), and waits until the color of a point near the center of the
+window changes to the expected one. The point lies a bit to the right, because a side panel
+shifts the image. Do not touch the mouse or keyboard while it runs.
 
 .EXAMPLE
 ./scripts/compare.ps1 -Viewers target/release/seaview.exe, C:\Tools\NeeView\NeeView.exe
@@ -58,12 +59,12 @@ public static class Probe {
         return found;
     }
 
-    // Milliseconds until the window's center has the color (0xBBGGRR), or -1.
+    // Milliseconds until the point has the color (0xBBGGRR), or -1.
     public static double WaitColor(int pid, uint color, Stopwatch watch, int timeoutMs) {
         while (watch.ElapsedMilliseconds < timeoutMs) {
             RECT r;
             if (Window(pid, out r) != IntPtr.Zero) {
-                uint c = GetPixel(Screen, (r.L + r.R) / 2, (r.T + r.B) / 2);
+                uint c = GetPixel(Screen, r.L + (r.R - r.L) * 65 / 100, (r.T + r.B) / 2);
                 bool near = c != 0xFFFFFFFF;
                 for (int s = 0; s < 24; s += 8)
                     near &= Math.Abs((int)(c >> s & 255) - (int)(color >> s & 255)) < 40;

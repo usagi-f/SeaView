@@ -1,26 +1,38 @@
-//! The main window: input and painting.
+//! The main window: a frame with the menu, which holds the bookshelf and the canvas.
+//!
+//! The canvas shows the pages and gets the input. Unless noted, `hwnd` is the canvas here.
+
+mod input;
 
 use crate::archive;
 use crate::bench::Bench;
-use crate::book::{Book, Page, is_archive, neighbor};
+use crate::book::{Book, Page, Source, is_archive, neighbor};
+use crate::gesture::Touch;
 use crate::i18n::Lang;
-use crate::layout::{Layout, place};
+use crate::layout::{Layout, Rect, place};
 use crate::loader::{Loader, WM_LOADED};
 use crate::menu::{self, language};
+use crate::panel;
 use crate::reader::{Reader, Status};
 use crate::render::{Renderer, Scene};
 use crate::settings::Settings;
+use crate::view::{Point, View};
 use crate::{sevenzip, temp};
+use input::{Mouse, ZOOM_STEP};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT,
+    MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -35,6 +47,9 @@ const FILE_FILTER: PCWSTR = w!(
 /// Posted to the window when the thread that lists an archive has sent something.
 const WM_LISTED: u32 = WM_APP + 2;
 
+const TIMER_HOLD: usize = 1;
+const TIMER_SLIDESHOW: usize = 2;
+
 /// Sent by the thread that lists an archive.
 enum Listed {
     Pages(Vec<Page>),
@@ -42,6 +57,7 @@ enum Listed {
 }
 
 struct App {
+    /// The canvas.
     hwnd: HWND,
     reader: Reader,
     listed_tx: Sender<(u64, Listed)>,
@@ -49,10 +65,21 @@ struct App {
     renderer: Renderer,
     /// Identifies the pixels that the renderer holds: book, page, width and height.
     uploaded: Vec<(u64, usize, u32, u32)>,
-    dragging_slider: bool,
+    view: View,
+    /// The book and the pages that `view` belongs to. Other pages start untouched.
+    view_pages: (u64, Range<usize>),
+    /// Where the loupe is, while it is open.
+    loupe: Option<Point>,
+    loupe_zoom: f32,
+    mouse: Mouse,
+    touch: Touch,
+    /// The finger that drags the slider.
+    touch_on_slider: Option<u32>,
     /// In fullscreen the slider appears while the mouse is over it.
     slider_hovered: bool,
-    wheel: i32,
+    /// In fullscreen, a tap in the middle keeps the slider visible.
+    slider_pinned: bool,
+    slideshow: bool,
     /// The window placement to go back to, while in fullscreen.
     fullscreen: Option<WINDOWPLACEMENT>,
     bench: Option<Bench>,
@@ -87,60 +114,104 @@ pub fn run() -> Result<i32> {
 
         let settings = Settings::load();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(window_proc),
+        let frame_class = WNDCLASSW {
+            lpfnWndProc: Some(frame_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: w!("SeaViewMain"),
             ..Default::default()
         };
-        if RegisterClassW(&class) == 0 {
+        let canvas_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(canvas_proc),
+            lpszClassName: w!("SeaViewCanvas"),
+            ..frame_class
+        };
+        if RegisterClassW(&frame_class) == 0 || RegisterClassW(&canvas_class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
-        let hwnd = CreateWindowExW(
+        let frame = CreateWindowExW(
             WS_EX_ACCEPTFILES,
-            class.lpszClassName,
+            frame_class.lpszClassName,
             w!("SeaView"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             None,
-            Some(menu::build(&settings)?),
+            Some(menu::build(&settings, false)?),
+            Some(instance),
+            None,
+        )?;
+        let hwnd = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            canvas_class.lpszClassName,
+            None,
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            0,
+            0,
+            Some(frame),
+            None,
             Some(instance),
             None,
         )?;
 
         let (listed_tx, listed_rx) = channel();
-        let mut app = App {
+        APP.set(Some(App {
             hwnd,
             reader: Reader::new(Loader::new(hwnd), settings),
             listed_tx,
             listed_rx,
             renderer: Renderer::new()?,
             uploaded: Vec::new(),
-            dragging_slider: false,
+            view: View::default(),
+            view_pages: (0, 0..0),
+            loupe: None,
+            loupe_zoom: 2.0,
+            mouse: Mouse::default(),
+            touch: Touch::default(),
+            touch_on_slider: None,
             slider_hovered: false,
-            wheel: 0,
+            slider_pinned: false,
+            slideshow: false,
             fullscreen: None,
             bench: report.map(Bench::new),
-        };
-        app.resize();
-        APP.set(Some(app));
-        if let Some(path) = path {
-            open(hwnd, &path);
+        }));
+        arrange_children(frame);
+        if let Some(path) = &path {
+            open(hwnd, path, true);
         }
-        let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+        // The bookshelf comes after the book, which is being decoded in the meantime. The viewer
+        // also works without it, so carry on if this fails.
+        let text = language(&settings).text();
+        if panel::create(frame, instance, text).is_ok() {
+            panel::set_text(text);
+            arrange_children(frame);
+            if path.is_some() {
+                show_in_panel(true);
+            } else {
+                panel::go_home();
+            }
+        }
+        let _ = ShowWindow(frame, SW_SHOWDEFAULT);
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == WM_KEYDOWN && panel::contains(message.hwnd) {
+                let key = VIRTUAL_KEY(message.wParam.0 as u16);
+                if panel::key(message.hwnd, key) || input::key_from_panel(hwnd, message.hwnd, key) {
+                    continue;
+                }
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         // Release COM objects before the thread's destructors run.
         APP.set(None);
+        panel::destroy();
         temp::wait_until_removed();
         Ok(message.wParam.0 as i32)
     }
@@ -154,6 +225,29 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 
 fn dpi_scale(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
+}
+
+/// The main window that holds the canvas.
+fn frame(hwnd: HWND) -> HWND {
+    unsafe { GetAncestor(hwnd, GA_ROOT) }
+}
+
+/// Puts the bookshelf and the canvas side by side in the frame.
+pub fn arrange_children(frame: HWND) {
+    let state =
+        with_app(|app| (app.hwnd, app.reader.settings.show_shelf && app.fullscreen.is_none()));
+    let Some((canvas, show_panel)) = state else { return };
+    let (width, height) = client_size(frame);
+    let (width, height) = (width as i32, height as i32);
+    let panel_width = if show_panel { panel::width(frame, width) } else { 0 };
+    panel::place(panel_width, height);
+    unsafe {
+        let _ = MoveWindow(canvas, panel_width, 0, width - panel_width, height, true);
+        // A hidden bookshelf must not keep the keyboard.
+        if !show_panel {
+            let _ = SetFocus(Some(canvas));
+        }
+    }
 }
 
 fn redraw(hwnd: HWND) {
@@ -177,6 +271,60 @@ impl App {
         self.renderer.resize(width, height);
         let area = self.layout().image;
         self.reader.resize((area.w as u32, area.h as u32));
+        self.change_view(|_, _, _| {});
+    }
+
+    fn places(&self) -> Vec<Rect> {
+        let right_to_left = self.reader.settings.right_to_left;
+        place(&self.reader.sizes(), self.layout().image, right_to_left)
+    }
+
+    /// The box around the pages, before the view is applied.
+    fn content(&self) -> Rect {
+        let places = self.places();
+        let edge = |f: fn(&Rect) -> f32| places.iter().map(f);
+        let (x, y) =
+            (edge(|r| r.x).fold(f32::MAX, f32::min), edge(|r| r.y).fold(f32::MAX, f32::min));
+        let right = edge(|r| r.x + r.w).fold(f32::MIN, f32::max);
+        let bottom = edge(|r| r.y + r.h).fold(f32::MIN, f32::max);
+        Rect { x, y, w: right - x, h: bottom - y }
+    }
+
+    fn overflows(&self) -> bool {
+        !self.places().is_empty() && self.view.overflows(self.content(), self.layout().image)
+    }
+
+    /// Changes the view with a function that gets the view, the content and the image area.
+    fn change_view(&mut self, f: impl FnOnce(&mut View, Rect, Rect)) {
+        self.follow_pages();
+        if self.places().is_empty() {
+            return;
+        }
+        let (content, area) = (self.content(), self.layout().image);
+        f(&mut self.view, content, area);
+        self.view.clamp(content, area);
+        self.view_changed();
+    }
+
+    fn set_loupe(&mut self, at: Option<Point>) {
+        self.loupe = at.filter(|_| !self.places().is_empty());
+        self.view_changed();
+    }
+
+    fn view_changed(&mut self) {
+        let loupe_zoom = if self.loupe.is_some() { self.loupe_zoom } else { 1.0 };
+        self.reader.set_zoom(self.view.zoom * loupe_zoom);
+        redraw(self.hwnd);
+    }
+
+    /// Starts with an untouched view when other pages have come on screen.
+    fn follow_pages(&mut self) {
+        let pages = (self.reader.book_id(), self.reader.shown());
+        if self.view_pages != pages {
+            self.view_pages = pages;
+            self.view = View::default();
+            self.loupe = None;
+        }
     }
 
     fn receive_listing(&mut self) {
@@ -188,15 +336,19 @@ impl App {
         }
     }
 
+    /// The file of the current page, unless that is in an archive.
+    fn file(&self) -> Option<PathBuf> {
+        match &self.reader.book().pages.get(self.reader.current())?.source {
+            Source::File(path) => Some(path.clone()),
+            Source::Entry(..) => None,
+        }
+    }
+
     fn title(&self) -> String {
         let book = self.reader.book();
         match book.pages.get(self.reader.current()) {
             Some(page) => {
-                let location = book
-                    .location
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
+                let location = book.location.file_name().unwrap_or_default().to_string_lossy();
                 format!("{} - {location} - SeaView", page.name)
             }
             None => "SeaView".into(),
@@ -225,16 +377,9 @@ impl App {
             return (page, format!("{} / {count}", page + 1));
         }
         // The slider reaches its end with the last page, also when that is on a spread.
-        let marked = if shown.end == count {
-            count - 1
-        } else {
-            shown.start
-        };
+        let marked = if shown.end == count { count - 1 } else { shown.start };
         if shown.len() > 1 {
-            (
-                marked,
-                format!("{}-{} / {count}", shown.start + 1, shown.end),
-            )
+            (marked, format!("{}-{} / {count}", shown.start + 1, shown.end))
         } else {
             (marked, format!("{} / {count}", shown.end))
         }
@@ -248,6 +393,7 @@ impl App {
             Err(_) => return,
         }
         self.upload();
+        self.follow_pages();
         let t = language(&self.reader.settings).text();
         let message = match self.reader.status {
             Status::Empty => Some(t.hint),
@@ -259,13 +405,17 @@ impl App {
             Status::No7z => Some(t.no_7z),
         };
         let layout = self.layout();
-        let right_to_left = self.reader.settings.right_to_left;
+        let mut view = self.view;
+        if let Some(at) = self.loupe {
+            view.zoom_at(at, self.loupe_zoom, layout.image);
+        }
         let (marked, label) = self.position();
         let scene = Scene {
             layout,
             scale: dpi_scale(self.hwnd),
             message,
-            places: &place(&self.reader.sizes(), layout.image, right_to_left),
+            places: &self.places(),
+            matrix: view.matrix(layout.image),
             show_slider: self.is_slider_visible(),
             page: (marked, self.reader.count()),
             label: &label,
@@ -276,7 +426,11 @@ impl App {
     }
 
     fn is_slider_visible(&self) -> bool {
-        self.fullscreen.is_none() || self.slider_hovered || self.dragging_slider
+        self.fullscreen.is_none()
+            || self.slider_hovered
+            || self.slider_pinned
+            || self.mouse.is_on_slider()
+            || self.touch_on_slider.is_some()
     }
 
     /// Advances the benchmark after a frame. Returns whether to turn the page.
@@ -294,24 +448,27 @@ impl App {
             if reader.book().is_listing {
                 return false;
             }
-        } else if matches!(
-            reader.status,
-            Status::Empty | Status::Loading | Status::Pages
-        ) {
+        } else if matches!(reader.status, Status::Empty | Status::Loading | Status::Pages) {
             return false;
         } else {
             bench.page_shown(0..0, false);
         }
-        let failed = self
-            .bench
-            .take()
-            .is_some_and(|mut bench| bench.finish().is_err());
+        let failed = self.bench.take().is_some_and(|mut bench| bench.finish().is_err());
         unsafe { PostQuitMessage(i32::from(failed)) };
         false
     }
 }
 
-fn open(hwnd: HWND, path: &Path) {
+/// Opens something that was clicked in the bookshelf, which then keeps its place.
+pub fn open_from_shelf(path: &Path) {
+    if let Some(hwnd) = with_app(|app| app.hwnd) {
+        open(hwnd, path, false);
+        let _ = unsafe { SetFocus(Some(hwnd)) };
+    }
+}
+
+/// Opens a book or an image. With `follow`, the bookshelf goes to where it is.
+fn open(hwnd: HWND, path: &Path, follow: bool) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
     with_app(|app| {
         if is_archive(&path) && path.is_file() {
@@ -322,24 +479,30 @@ fn open(hwnd: HWND, path: &Path) {
             Ok((book, start)) => app.reader.open(book, start, Status::NoImages),
             // Keep the location, so that the next and previous book can still be found.
             Err(_) => {
-                let book = Book {
-                    location: path,
-                    ..Book::default()
-                };
+                let book = Book { location: path, ..Book::default() };
                 app.reader.open(book, 0, Status::OpenFailed);
             }
         }
     });
     page_changed(hwnd);
+    show_in_panel(follow);
+}
+
+/// Marks the open book in the bookshelf.
+fn show_in_panel(follow: bool) {
+    let state = with_app(|app| {
+        let is_read = app.reader.count() > 0 || app.reader.status == Status::Loading;
+        (app.reader.book().location.clone(), is_read, app.file())
+    });
+    if let Some((location, is_read, file)) = state {
+        panel::book_opened(&location, is_read, follow);
+        panel::page_changed(file);
+    }
 }
 
 fn open_archive(app: &mut App, path: PathBuf) {
     let is_available = sevenzip::is_available();
-    let book = Book {
-        location: path.clone(),
-        is_listing: is_available,
-        ..Book::default()
-    };
+    let book = Book { location: path.clone(), is_listing: is_available, ..Book::default() };
     if !is_available {
         app.reader.open(book, 0, Status::No7z);
         return;
@@ -362,7 +525,7 @@ fn open_archive(app: &mut App, path: PathBuf) {
 
 fn page_changed(hwnd: HWND) {
     if let Some(title) = with_app(|app| app.title()) {
-        let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+        let _ = unsafe { SetWindowTextW(frame(hwnd), &HSTRING::from(title)) };
     }
     redraw(hwnd);
 }
@@ -371,21 +534,27 @@ fn page_changed(hwnd: HWND) {
 fn turn(hwnd: HWND, f: impl FnOnce(&mut Reader) -> bool) {
     if with_app(|app| f(&mut app.reader)) == Some(true) {
         page_changed(hwnd);
+        // Paint the page before the bookshelf. A benchmark turns pages while painting.
+        if with_app(|app| app.bench.is_none()) == Some(true) {
+            let _ = unsafe { UpdateWindow(hwnd) };
+        }
+        panel::page_changed(with_app(|app| app.file()).flatten());
+        // Every page gets its full time, no matter how the reader got there.
+        restart_slideshow_timer(hwnd);
     }
 }
 
 fn drag_slider(hwnd: HWND, x: f32) {
     if let Some(layout) = with_app(|app| app.layout()) {
-        turn(hwnd, |reader| {
-            reader.go_to(layout.page_at(x, reader.count()))
-        });
+        turn(hwnd, |reader| reader.go_to(layout.page_at(x, reader.count())));
     }
 }
 
 fn open_neighbor(hwnd: HWND, forward: bool) {
     let location = with_app(|app| app.reader.book().location.clone()).unwrap_or_default();
-    if let Some(path) = neighbor(&location, forward) {
-        open(hwnd, &path);
+    let listed = panel::neighbor(&location, forward);
+    if let Some(path) = listed.unwrap_or_else(|| neighbor(&location, forward)) {
+        open(hwnd, &path, true);
     }
 }
 
@@ -393,24 +562,72 @@ fn change_settings(hwnd: HWND, f: impl FnOnce(&mut Settings)) {
     let changed = with_app(|app| {
         app.reader.change_settings(f);
         app.reader.settings.save();
-        (app.reader.settings, app.fullscreen.is_some())
+        app.fullscreen.is_some()
     });
     // In fullscreen there is no menu. It is built again on the way back.
-    if let Some((settings, false)) = changed {
-        menu::replace(hwnd, Some(&settings));
+    if changed == Some(false) {
+        rebuild_menu(hwnd);
     }
+    restart_slideshow_timer(hwnd);
     page_changed(hwnd);
 }
 
+fn rebuild_menu(hwnd: HWND) {
+    if let Some((settings, slideshow)) = with_app(|app| (app.reader.settings, app.slideshow)) {
+        menu::replace(frame(hwnd), Some((&settings, slideshow)));
+    }
+}
+
+fn restart_slideshow_timer(hwnd: HWND) {
+    let seconds = with_app(|app| app.slideshow.then_some(app.reader.settings.slideshow_seconds));
+    if let Some(Some(seconds)) = seconds {
+        unsafe { SetTimer(Some(hwnd), TIMER_SLIDESHOW, seconds * 1000, None) };
+    }
+}
+
+fn toggle_slideshow(hwnd: HWND) {
+    let state = with_app(|app| {
+        app.slideshow = !app.slideshow && app.reader.count() > 0;
+        (app.slideshow, app.fullscreen.is_some())
+    });
+    let Some((running, fullscreen)) = state else { return };
+    unsafe {
+        if running {
+            restart_slideshow_timer(hwnd);
+            // Keep the screen on, since nobody touches the mouse or the keyboard.
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        } else {
+            let _ = KillTimer(Some(hwnd), TIMER_SLIDESHOW);
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+    if !fullscreen {
+        rebuild_menu(hwnd);
+    }
+}
+
+fn advance_slideshow(hwnd: HWND) {
+    let at_end = with_app(|app| {
+        let is_busy = app.mouse.is_pressed() || app.touch.is_active();
+        if is_busy || !app.reader.is_settled() {
+            return None;
+        }
+        let is_last = app.reader.shown().end == app.reader.count();
+        Some(is_last && !app.reader.book().is_listing)
+    });
+    match at_end.flatten() {
+        Some(true) => toggle_slideshow(hwnd),
+        Some(false) => command(hwnd, menu::NEXT),
+        // Try again after another interval.
+        None => {}
+    }
+}
+
+/// Takes the frame.
 fn enter_fullscreen(hwnd: HWND) {
-    let mut placement = WINDOWPLACEMENT {
-        length: size_of::<WINDOWPLACEMENT>() as u32,
-        ..Default::default()
-    };
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
+    let mut placement =
+        WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let handle = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if GetWindowPlacement(hwnd, &mut placement).is_err()
@@ -424,27 +641,20 @@ fn enter_fullscreen(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
         let r = monitor.rcMonitor;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            r.left,
-            r.top,
-            width,
-            height,
-            SWP_FRAMECHANGED,
-        );
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, width, height, SWP_FRAMECHANGED);
     }
 }
 
+/// Takes the frame.
 fn leave_fullscreen(hwnd: HWND, placement: &WINDOWPLACEMENT) {
-    let settings = with_app(|app| {
+    with_app(|app| {
         app.fullscreen = None;
-        app.reader.settings
+        app.slider_pinned = false;
     });
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW.0 as isize);
-        menu::replace(hwnd, settings.as_ref());
+        rebuild_menu(hwnd);
         let _ = SetWindowPlacement(hwnd, placement);
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
@@ -453,10 +663,11 @@ fn leave_fullscreen(hwnd: HWND, placement: &WINDOWPLACEMENT) {
 
 fn toggle_fullscreen(hwnd: HWND) {
     match with_app(|app| app.fullscreen) {
-        Some(Some(placement)) => leave_fullscreen(hwnd, &placement),
-        Some(None) => enter_fullscreen(hwnd),
+        Some(Some(placement)) => leave_fullscreen(frame(hwnd), &placement),
+        Some(None) => enter_fullscreen(frame(hwnd)),
         None => return,
     }
+    arrange_children(frame(hwnd));
     // The client size can stay the same, in which case no WM_SIZE has done this.
     with_app(App::resize);
     redraw(hwnd);
@@ -467,12 +678,12 @@ fn command(hwnd: HWND, id: u32) {
         menu::OPEN | menu::OPEN_FOLDER => {
             let lang = with_app(|app| language(&app.reader.settings)).unwrap_or(Lang::En);
             // An error here is almost always the user cancelling the dialog.
-            if let Ok(path) = pick(hwnd, lang, id == menu::OPEN_FOLDER) {
-                open(hwnd, &path);
+            if let Ok(path) = pick(frame(hwnd), lang, id == menu::OPEN_FOLDER) {
+                open(hwnd, &path, true);
             }
         }
         menu::EXIT => {
-            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { DestroyWindow(frame(hwnd)) };
         }
         menu::PREV => turn(hwnd, Reader::previous),
         menu::NEXT => turn(hwnd, Reader::next),
@@ -480,14 +691,46 @@ fn command(hwnd: HWND, id: u32) {
         menu::LAST => turn(hwnd, |reader| reader.go_to(usize::MAX)),
         menu::PREV_BOOK => open_neighbor(hwnd, false),
         menu::NEXT_BOOK => open_neighbor(hwnd, true),
-        menu::LANG_EN => change_settings(hwnd, |s| s.lang = Some(Lang::En)),
-        menu::LANG_JA => change_settings(hwnd, |s| s.lang = Some(Lang::Ja)),
+        menu::LANG_EN | menu::LANG_JA => {
+            let lang = if id == menu::LANG_JA { Lang::Ja } else { Lang::En };
+            change_settings(hwnd, |s| s.lang = Some(lang));
+            panel::set_text(lang.text());
+        }
+        menu::BOOKSHELF => {
+            change_settings(hwnd, |s| s.show_shelf = !s.show_shelf);
+            arrange_children(frame(hwnd));
+        }
         menu::FULLSCREEN => toggle_fullscreen(hwnd),
+        menu::SLIDESHOW => toggle_slideshow(hwnd),
+        menu::ZOOM_IN | menu::ZOOM_OUT => {
+            let factor = if id == menu::ZOOM_IN { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
+            with_app(|app| {
+                app.change_view(|view, _, area| {
+                    let center = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+                    view.zoom_at(center, factor, area);
+                })
+            });
+        }
+        menu::ROTATE_LEFT | menu::ROTATE_RIGHT => {
+            with_app(|app| {
+                let max_zoom = app.reader.original_zoom();
+                app.change_view(|view, content, area| {
+                    view.quarter_turn(id == menu::ROTATE_RIGHT, content, area, max_zoom);
+                })
+            });
+        }
+        menu::RESET_VIEW => {
+            with_app(|app| app.change_view(|view, _, _| *view = View::default()));
+        }
         menu::ONE_PAGE => change_settings(hwnd, |s| s.two_pages = false),
         menu::TWO_PAGES => change_settings(hwnd, |s| s.two_pages = true),
         menu::FIRST_ALONE => change_settings(hwnd, |s| s.first_alone = !s.first_alone),
         menu::RIGHT_TO_LEFT => change_settings(hwnd, |s| s.right_to_left = true),
         menu::LEFT_TO_RIGHT => change_settings(hwnd, |s| s.right_to_left = false),
+        id if (menu::INTERVAL..).zip(menu::INTERVALS).any(|(i, _)| i == id) => {
+            let seconds = menu::INTERVALS[(id - menu::INTERVAL) as usize];
+            change_settings(hwnd, |s| s.slideshow_seconds = seconds);
+        }
         _ => {}
     }
 }
@@ -502,14 +745,8 @@ fn pick(hwnd: HWND, lang: Lang, folder: bool) -> Result<PathBuf> {
         } else {
             let (images, all) = (HSTRING::from(t.images), HSTRING::from(t.all_files));
             dialog.SetFileTypes(&[
-                COMDLG_FILTERSPEC {
-                    pszName: PCWSTR(images.as_ptr()),
-                    pszSpec: FILE_FILTER,
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: PCWSTR(all.as_ptr()),
-                    pszSpec: w!("*.*"),
-                },
+                COMDLG_FILTERSPEC { pszName: PCWSTR(images.as_ptr()), pszSpec: FILE_FILTER },
+                COMDLG_FILTERSPEC { pszName: PCWSTR(all.as_ptr()), pszSpec: w!("*.*") },
             ])?;
         }
         dialog.Show(Some(hwnd))?;
@@ -529,57 +766,35 @@ fn dropped_path(drop: HDROP) -> PathBuf {
     }
 }
 
-/// The default keys follow NeeView.
-fn key(hwnd: HWND, key: VIRTUAL_KEY) {
-    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-    let ctrl = down(VK_CONTROL);
-    let state = with_app(|app| (app.reader.settings.right_to_left, app.fullscreen.is_some()));
-    let Some((right_to_left, fullscreen)) = state else {
-        return;
-    };
-    let id = match key {
-        VK_LEFT | VK_RIGHT => match ((key == VK_LEFT) == right_to_left, ctrl) {
-            (true, false) => menu::NEXT,
-            (true, true) => menu::LAST,
-            (false, false) => menu::PREV,
-            (false, true) => menu::FIRST,
-        },
-        VK_UP => menu::PREV_BOOK,
-        VK_DOWN => menu::NEXT_BOOK,
-        VK_F11 => menu::FULLSCREEN,
-        VK_ESCAPE if fullscreen => menu::FULLSCREEN,
-        VK_1 if ctrl => menu::ONE_PAGE,
-        VK_2 if ctrl => menu::TWO_PAGES,
-        VK_O if ctrl && down(VK_SHIFT) => menu::OPEN_FOLDER,
-        VK_O if ctrl => menu::OPEN,
-        _ => return,
-    };
-    command(hwnd, id);
-}
-
-fn mouse_pos(lparam: LPARAM) -> (f32, f32) {
-    // The coordinates are signed: a captured mouse can be left of or above the window.
-    (lparam.0 as i16 as f32, (lparam.0 >> 16) as i16 as f32)
-}
-
-fn mouse_moved(hwnd: HWND, x: f32, y: f32) {
-    let state = with_app(|app| {
-        let hovered = app.layout().slider.contains(x, y);
-        let changed = std::mem::replace(&mut app.slider_hovered, hovered) != hovered;
-        (changed && app.fullscreen.is_some(), app.dragging_slider)
-    });
-    let Some((slider_toggled, dragging)) = state else {
-        return;
-    };
-    if slider_toggled {
-        redraw(hwnd);
+extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let canvas = with_app(|app| app.hwnd);
+    match (msg, canvas) {
+        // The children cover the whole client area.
+        (WM_ERASEBKGND, _) => return LRESULT(1),
+        // A minimized window has no size worth decoding for.
+        (WM_SIZE, _) if wparam.0 as u32 != SIZE_MINIMIZED => arrange_children(hwnd),
+        (WM_DPICHANGED, _) => {
+            let r = unsafe { *(lparam.0 as *const RECT) };
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            panel::update_scale();
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(hwnd, None, r.left, r.top, w, h, flags) };
+            arrange_children(hwnd);
+        }
+        (WM_SETFOCUS, Some(canvas)) => {
+            let _ = unsafe { SetFocus(Some(canvas)) };
+        }
+        (WM_COMMAND, Some(canvas)) => command(canvas, wparam.0 as u32 & 0xffff),
+        (WM_DROPFILES, Some(canvas)) => {
+            open(canvas, &dropped_path(HDROP(wparam.0 as *mut _)), true);
+        }
+        (WM_DESTROY, _) => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
-    if dragging {
-        drag_slider(hwnd, x);
-    }
+    LRESULT(0)
 }
 
-extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+extern "system" fn canvas_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -595,16 +810,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         // Direct2D covers the whole client area, so erasing it would only flicker.
         WM_ERASEBKGND => return LRESULT(1),
-        // A minimized window has no size worth decoding for.
-        WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => {
+        WM_SIZE => {
             with_app(App::resize);
-        }
-        WM_DPICHANGED => {
-            let r = unsafe { *(lparam.0 as *const RECT) };
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let _ = unsafe { SetWindowPos(hwnd, None, r.left, r.top, w, h, flags) };
-            redraw(hwnd);
         }
         WM_LOADED => {
             with_app(|app| app.reader.receive());
@@ -614,51 +821,19 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             with_app(App::receive_listing);
             page_changed(hwnd);
         }
-        WM_COMMAND => command(hwnd, wparam.0 as u32 & 0xffff),
-        WM_KEYDOWN => key(hwnd, VIRTUAL_KEY(wparam.0 as u16)),
-        WM_DROPFILES => open(hwnd, &dropped_path(HDROP(wparam.0 as *mut _))),
-        WM_LBUTTONDOWN => {
-            let (x, y) = mouse_pos(lparam);
-            let on_slider = with_app(|app| {
-                app.dragging_slider = app.is_slider_visible() && app.layout().slider.contains(x, y);
-                app.dragging_slider
-            });
-            if on_slider == Some(true) {
-                unsafe { SetCapture(hwnd) };
-                drag_slider(hwnd, x);
-            } else {
-                command(hwnd, menu::NEXT);
-            }
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = mouse_pos(lparam);
-            mouse_moved(hwnd, x, y);
-        }
-        WM_LBUTTONUP => {
-            if with_app(|app| std::mem::take(&mut app.dragging_slider)) == Some(true) {
-                let _ = unsafe { ReleaseCapture() };
-                redraw(hwnd);
-            }
-        }
-        WM_CAPTURECHANGED => {
-            with_app(|app| app.dragging_slider = false);
-        }
-        WM_RBUTTONUP => command(hwnd, menu::PREV),
-        WM_MOUSEWHEEL => {
-            // Precision touchpads send fractions of a notch, so add them up.
-            let delta = (wparam.0 >> 16) as i16 as i32;
-            let notches = with_app(|app| {
-                app.wheel += delta;
-                let notches = app.wheel / WHEEL_DELTA as i32;
-                app.wheel -= notches * WHEEL_DELTA as i32;
-                notches
-            });
-            let notches = notches.unwrap_or(0);
-            for _ in 0..notches.abs() {
-                command(hwnd, if notches > 0 { menu::PREV } else { menu::NEXT });
-            }
-        }
-        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        WM_KEYDOWN => input::key(hwnd, VIRTUAL_KEY(wparam.0 as u16)),
+        WM_DROPFILES => open(hwnd, &dropped_path(HDROP(wparam.0 as *mut _)), true),
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN => input::button_down(hwnd, lparam, msg == WM_LBUTTONDOWN),
+        WM_MOUSEMOVE => input::mouse_moved(hwnd, wparam, lparam),
+        WM_LBUTTONUP | WM_MBUTTONUP => input::button_up(hwnd, msg == WM_LBUTTONUP),
+        WM_CAPTURECHANGED => input::capture_lost(hwnd),
+        WM_RBUTTONDOWN => input::right_down(),
+        WM_RBUTTONUP => input::right_up(hwnd),
+        WM_MOUSEWHEEL => input::wheel(hwnd, wparam, lparam),
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED
+            if input::pointer(hwnd, msg, wparam, lparam) => {}
+        WM_TIMER if wparam.0 == TIMER_HOLD => input::held(hwnd),
+        WM_TIMER if wparam.0 == TIMER_SLIDESHOW => advance_slideshow(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)
