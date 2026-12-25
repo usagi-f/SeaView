@@ -26,7 +26,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT,
+    MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -158,10 +158,6 @@ pub fn run() -> Result<i32> {
             Some(instance),
             None,
         )?;
-        // The viewer works without its bookshelf, so carry on if that fails.
-        if panel::create(frame, instance, language(&settings).text()).is_ok() {
-            panel::set_text(language(&settings).text());
-        }
 
         let (listed_tx, listed_rx) = channel();
         APP.set(Some(App {
@@ -185,9 +181,20 @@ pub fn run() -> Result<i32> {
             bench: report.map(Bench::new),
         }));
         arrange_children(frame);
-        match path {
-            Some(path) => open(hwnd, &path, true),
-            None => panel::go_home(),
+        if let Some(path) = &path {
+            open(hwnd, path, true);
+        }
+        // The bookshelf comes after the book, which is being decoded in the meantime. The viewer
+        // also works without it, so carry on if this fails.
+        let text = language(&settings).text();
+        if panel::create(frame, instance, text).is_ok() {
+            panel::set_text(text);
+            arrange_children(frame);
+            if path.is_some() {
+                show_in_panel(true);
+            } else {
+                panel::go_home();
+            }
         }
         let _ = ShowWindow(frame, SW_SHOWDEFAULT);
 
@@ -232,7 +239,7 @@ pub fn arrange_children(frame: HWND) {
     let Some((canvas, show_panel)) = state else { return };
     let (width, height) = client_size(frame);
     let (width, height) = (width as i32, height as i32);
-    let panel_width = if show_panel { panel::width(width) } else { 0 };
+    let panel_width = if show_panel { panel::width(frame, width) } else { 0 };
     panel::place(panel_width, height);
     unsafe {
         let _ = MoveWindow(canvas, panel_width, 0, width - panel_width, height, true);
@@ -326,6 +333,14 @@ impl App {
                 Listed::Pages(pages) => self.reader.add_pages(book, pages),
                 Listed::Finished { ok } => self.reader.finish_listing(book, ok),
             }
+        }
+    }
+
+    /// The file of the current page, unless that is in an archive.
+    fn file(&self) -> Option<PathBuf> {
+        match &self.reader.book().pages.get(self.reader.current())?.source {
+            Source::File(path) => Some(path.clone()),
+            Source::Entry(..) => None,
         }
     }
 
@@ -455,10 +470,10 @@ pub fn open_from_shelf(path: &Path) {
 /// Opens a book or an image. With `follow`, the bookshelf goes to where it is.
 fn open(hwnd: HWND, path: &Path, follow: bool) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
-    let opened = with_app(|app| {
+    with_app(|app| {
         if is_archive(&path) && path.is_file() {
             open_archive(app, path);
-            return (app.reader.book().location.clone(), app.reader.status != Status::No7z);
+            return;
         }
         match Book::open_folder(&path) {
             Ok((book, start)) => app.reader.open(book, start, Status::NoImages),
@@ -468,12 +483,21 @@ fn open(hwnd: HWND, path: &Path, follow: bool) {
                 app.reader.open(book, 0, Status::OpenFailed);
             }
         }
-        (app.reader.book().location.clone(), app.reader.count() > 0)
     });
-    if let Some((location, is_read)) = opened {
-        panel::book_opened(&location, is_read, follow);
-    }
     page_changed(hwnd);
+    show_in_panel(follow);
+}
+
+/// Marks the open book in the bookshelf.
+fn show_in_panel(follow: bool) {
+    let state = with_app(|app| {
+        let is_read = app.reader.count() > 0 || app.reader.status == Status::Loading;
+        (app.reader.book().location.clone(), is_read, app.file())
+    });
+    if let Some((location, is_read, file)) = state {
+        panel::book_opened(&location, is_read, follow);
+        panel::page_changed(file);
+    }
 }
 
 fn open_archive(app: &mut App, path: PathBuf) {
@@ -503,11 +527,6 @@ fn page_changed(hwnd: HWND) {
     if let Some(title) = with_app(|app| app.title()) {
         let _ = unsafe { SetWindowTextW(frame(hwnd), &HSTRING::from(title)) };
     }
-    let file = with_app(|app| match &app.reader.book().pages.get(app.reader.current())?.source {
-        Source::File(path) => Some(path.clone()),
-        Source::Entry(..) => None,
-    });
-    panel::page_changed(file.flatten());
     redraw(hwnd);
 }
 
@@ -515,6 +534,11 @@ fn page_changed(hwnd: HWND) {
 fn turn(hwnd: HWND, f: impl FnOnce(&mut Reader) -> bool) {
     if with_app(|app| f(&mut app.reader)) == Some(true) {
         page_changed(hwnd);
+        // Paint the page before the bookshelf. A benchmark turns pages while painting.
+        if with_app(|app| app.bench.is_none()) == Some(true) {
+            let _ = unsafe { UpdateWindow(hwnd) };
+        }
+        panel::page_changed(with_app(|app| app.file()).flatten());
         // Every page gets its full time, no matter how the reader got there.
         restart_slideshow_timer(hwnd);
     }

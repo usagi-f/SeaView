@@ -53,6 +53,7 @@ const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
 const BACKGROUND: COLORREF = rgb(32, 32, 32);
 const LINE: COLORREF = rgb(56, 56, 56);
 const FOREGROUND: COLORREF = rgb(240, 240, 240);
+const SEPARATOR: COLORREF = rgb(160, 160, 160);
 const DISABLED: COLORREF = rgb(96, 96, 96);
 const ACCENT: COLORREF = rgb(64, 166, 242);
 const SELECTED: COLORREF = rgb(64, 64, 64);
@@ -288,10 +289,12 @@ pub fn create(parent: HWND, instance: HINSTANCE, text: &'static Text) -> Result<
     }
 }
 
-/// The width that the panel wants, in pixels, in a window of the given width.
-pub fn width(window_width: i32) -> i32 {
-    let wanted = with_panel(|p| scale(p.hwnd, p.saved.width.unwrap_or(DEFAULT_WIDTH)));
-    wanted.unwrap_or(0).min(window_width / 2)
+/// The width that the panel wants, in pixels, in a window of the given width. This also works
+/// before the panel exists, so that the first page can be decoded at its final size.
+pub fn width(window: HWND, window_width: i32) -> i32 {
+    let wanted = with_panel(|p| p.saved.width);
+    let wanted = wanted.unwrap_or_else(|| Saved::parse(&read_data(STATE_FILE)).width);
+    scale(window, wanted.unwrap_or(DEFAULT_WIDTH)).min(window_width / 2)
 }
 
 /// Shows the starting folder, when no book has been opened.
@@ -578,6 +581,9 @@ fn reload() {
 fn list_changed() {
     let (Some(h), Some(count)) = (handles(), with_panel(|p| p.shelf.len())) else { return };
     send(h.list, LVM_SETITEMCOUNT, count, 0);
+    // The selection is kept by row, so it would now be on something else.
+    let none = LVITEMW { stateMask: LVIS_SELECTED, ..Default::default() };
+    send(h.list, LVM_SETITEMSTATE, usize::MAX, &raw const none as isize);
     invalidate(h.list);
     invalidate(h.panel);
 }
@@ -780,9 +786,18 @@ fn node_at_cursor(tree: HWND) -> Option<isize> {
     if hit.hItem.0 == 0 || hit.flags.0 & TVHT_ONITEM.0 == 0 {
         return None;
     }
-    let mut item = TVITEMW { mask: TVIF_PARAM, hItem: hit.hItem, ..Default::default() };
+    Some(node_of(tree, hit.hItem))
+}
+
+fn selected_node(tree: HWND) -> Option<isize> {
+    let item = send(tree, TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
+    (item != 0).then(|| node_of(tree, HTREEITEM(item)))
+}
+
+fn node_of(tree: HWND, item: HTREEITEM) -> isize {
+    let mut item = TVITEMW { mask: TVIF_PARAM, hItem: item, ..Default::default() };
     send(tree, TVM_GETITEMW, 0, &raw mut item as isize);
-    Some(item.lParam.0)
+    item.lParam.0
 }
 
 /// Shows the menu for a folder in the tree or in the list.
@@ -920,13 +935,14 @@ fn paint(p: &mut Panel, dc: HDC, width: i32) {
     }
     p.crumbs.clear();
     let mut x = s(8);
+    let last = p.shelf.folder().to_path_buf();
     for ((name, path), width) in crumbs.into_iter().zip(widths).skip(first) {
         let right = (x + width - separator).min(space);
         let rect = RECT { left: x, right, ..row };
         draw_text(dc, &name, rect, FOREGROUND, DT_LEFT);
         x += width;
-        if x <= space {
-            draw_text(dc, "›", RECT { left: right, right: x, ..row }, DISABLED, DT_CENTER);
+        if path != last {
+            draw_text(dc, "›", RECT { left: right, right: x, ..row }, SEPARATOR, DT_CENTER);
         }
         p.crumbs.push((rect, path));
     }
@@ -1154,9 +1170,11 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> isize {
                 }
             }
         }
+        // Going back to the selected folder. A click on another one arrives as TVN_SELCHANGED.
         NM_CLICK if is_tree => {
-            if let Some(path) = node_at_cursor(header.hwndFrom).and_then(node_path) {
-                go_to(&path);
+            let node = node_at_cursor(header.hwndFrom);
+            if node.is_some() && node == selected_node(header.hwndFrom) {
+                node.and_then(node_path).inspect(|path| go_to(path));
             }
         }
         NM_RCLICK if is_tree => {
@@ -1167,7 +1185,7 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> isize {
         }
         TVN_SELCHANGEDW => {
             let change = unsafe { &*(lparam.0 as *const NMTREEVIEWW) };
-            if change.action == TVC_BYKEYBOARD
+            if matches!(change.action, TVC_BYKEYBOARD | TVC_BYMOUSE)
                 && let Some(path) = node_path(change.itemNew.lParam.0)
             {
                 go_to(&path);

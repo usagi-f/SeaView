@@ -32,7 +32,7 @@ Click 60 ($row0+24*3); Shot 14-tree-click
 Click 60 ($row0+24*1) 1 $true; Shot 15-tree-context; Send-Text '{ESC}'
 Click 60 ($row0+24*4) 2; Shot 16-tree-doubleclick-expand
 Drag 148 400 220 400; Shot 17-tree-splitter
-Drag 370 400 480 400; Shot 18-panel-splitter
+Drag 365 400 480 400; Shot 18-panel-splitter
 Key 0x42; Shot 19-B-hidden; Key 0x42
 Key 0x7A; Shot 20-fullscreen; Key 0x1B; Shot 21-back-from-fullscreen
 Get-ChildItem "$env:APPDATA/SeaView" | % { "TITLE FILE $($_.Name)"; Get-Content $_ | % { "TITLE    $_" } }
