@@ -1204,7 +1204,7 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> isize {
             let is_opening = change.action == TVE_EXPAND;
             return isize::from(is_opening && load_node(change.itemNew.lParam.0));
         }
-        NM_CLICK | NM_RCLICK | NM_DBLCLK => {
+        NM_CLICK | NM_RCLICK | NM_DBLCLK if !is_tree => {
             let row = unsafe { (*(lparam.0 as *const NMITEMACTIVATE)).iItem };
             match header.code {
                 NM_CLICK => open_row(row),
