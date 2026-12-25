@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Show every fixture once
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/seaview.exe -ArgumentList 'tests/fixtures','--bench','bench.txt' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'The viewer did not finish.' }
+          Get-Content bench.txt
+          if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode)" }
+          # Exactly one fixture, broken.png, is meant to fail.
+          if (-not (Select-String -Quiet '^failed_pages=1$' bench.txt)) { throw 'Unexpected failures.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seaview
+          path: target/release/seaview.exe

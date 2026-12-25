@@ -1,0 +1,37 @@
+name: Compare with NeeView
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [scripts/compare.ps1, .github/workflows/compare.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --locked
+      - name: Download NeeView
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view -R neelabo/NeeView --json tagName,assets --jq '.tagName, .assets[].name'
+          gh release download -R neelabo/NeeView -p 'NeeView*.zip' -D download
+          # The -fd package needs a separately installed .NET, so use the self-contained one.
+          $zip = Get-ChildItem download/*.zip | Where-Object Name -notmatch '-fd|arm' | Select-Object -First 1
+          "Using $($zip.Name)"
+          Expand-Archive $zip neeview
+      - name: Compare
+        shell: pwsh
+        run: |
+          $neeview = Get-ChildItem neeview -Recurse -Filter NeeView.exe | Select-Object -First 1
+          ./scripts/compare.ps1 -Viewers target/release/seaview.exe, $neeview.FullName -ScreenshotDir shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots

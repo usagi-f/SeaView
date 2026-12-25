@@ -1,0 +1,3 @@
+# Link the C runtime statically so that the executable runs without a redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
