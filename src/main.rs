@@ -3,23 +3,36 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
-mod folder;
+mod book;
 mod i18n;
 mod layout;
 mod settings;
+mod spread;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod archive;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
 mod decode;
 #[cfg(windows)]
+mod loader;
+#[cfg(windows)]
+mod menu;
+#[cfg(windows)]
+mod reader;
+#[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod sevenzip;
+#[cfg(windows)]
+mod temp;
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {
-    app::run()
+    std::process::exit(app::run()?)
 }
 
 #[cfg(not(windows))]

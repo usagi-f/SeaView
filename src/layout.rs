@@ -22,16 +22,49 @@ pub fn fit_size(image: (u32, u32), area: (u32, u32)) -> (u32, u32) {
     (side(iw), side(ih))
 }
 
-/// Places an image in the middle of the area, on whole pixels so that it stays sharp.
-pub fn fit(image: (u32, u32), area: Rect) -> Rect {
-    let (w, h) = fit_size(image, (area.w as u32, area.h as u32));
-    let (w, h) = (w as f32, h as f32);
-    Rect {
-        x: (area.x + (area.w - w) / 2.0).floor(),
-        y: (area.y + (area.h - h) / 2.0).floor(),
-        w,
-        h,
+/// Wide pages take a whole spread on their own.
+pub fn is_wide(image: (u32, u32)) -> bool {
+    image.0 > image.1
+}
+
+/// The space that pages have to fit in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fit {
+    pub area: (u32, u32),
+    pub two_pages: bool,
+}
+
+impl Fit {
+    /// The size at which one page is shown.
+    pub fn page_size(&self, image: (u32, u32)) -> (u32, u32) {
+        let (width, height) = self.area;
+        let halved = self.two_pages && !is_wide(image);
+        fit_size(image, (if halved { width / 2 } else { width }, height))
     }
+}
+
+/// Places pages of the given sizes side by side in the middle of the area. They are put on
+/// whole pixels so that they stay sharp.
+pub fn place(sizes: &[(u32, u32)], area: Rect, right_to_left: bool) -> Vec<Rect> {
+    let total: u32 = sizes.iter().map(|s| s.0).sum();
+    let left = (area.x + (area.w - total as f32) / 2.0).floor();
+    let mut offset = 0.0;
+    let place_one = |&(w, h): &(u32, u32)| {
+        let (w, h) = (w as f32, h as f32);
+        let x = if right_to_left {
+            left + total as f32 - offset - w
+        } else {
+            left + offset
+        };
+        offset += w;
+        Rect {
+            x,
+            y: (area.y + (area.h - h) / 2.0).floor(),
+            w,
+            h,
+        }
+    };
+    sizes.iter().map(place_one).collect()
 }
 
 /// The window's client area, split into the image area and the slider below it.
@@ -41,10 +74,18 @@ pub struct Layout {
     pub slider: Rect,
     pub track: Rect,
     pub label: Rect,
+    right_to_left: bool,
 }
 
 impl Layout {
-    pub fn new(width: f32, height: f32, dpi_scale: f32) -> Self {
+    /// In fullscreen the pages use the whole window, and the slider covers them when shown.
+    pub fn new(
+        width: f32,
+        height: f32,
+        dpi_scale: f32,
+        fullscreen: bool,
+        right_to_left: bool,
+    ) -> Self {
         let bar = (28.0 * dpi_scale).min(height);
         let pad = 14.0 * dpi_scale;
         let label = 110.0 * dpi_scale;
@@ -54,7 +95,7 @@ impl Layout {
                 x: 0.0,
                 y: 0.0,
                 w: width,
-                h: top,
+                h: if fullscreen { height } else { top },
             },
             slider: Rect {
                 x: 0.0,
@@ -74,18 +115,47 @@ impl Layout {
                 w: label.min(width),
                 h: bar,
             },
+            right_to_left,
         }
     }
 
-    /// The slider runs from right to left, like the default page keys.
     pub fn page_at(&self, x: f32, pages: usize) -> usize {
         let last = pages.saturating_sub(1) as f32;
-        (((self.track.x + self.track.w - x) / self.track.w).clamp(0.0, 1.0) * last).round() as usize
+        let position = ((x - self.track.x) / self.track.w).clamp(0.0, 1.0);
+        let position = if self.right_to_left {
+            1.0 - position
+        } else {
+            position
+        };
+        (position * last).round() as usize
     }
 
     pub fn thumb_x(&self, index: usize, pages: usize) -> f32 {
-        let last = pages.saturating_sub(1).max(1) as f32;
-        self.track.x + self.track.w * (1.0 - index as f32 / last)
+        let position = index as f32 / pages.saturating_sub(1).max(1) as f32;
+        let position = if self.right_to_left {
+            1.0 - position
+        } else {
+            position
+        };
+        self.track.x + self.track.w * position
+    }
+
+    /// The part of the track that has been read.
+    pub fn read_part(&self, index: usize, pages: usize) -> Rect {
+        let x = self.thumb_x(index, pages);
+        let end = self.track.x + self.track.w;
+        if self.right_to_left {
+            Rect {
+                x,
+                w: end - x,
+                ..self.track
+            }
+        } else {
+            Rect {
+                w: x - self.track.x,
+                ..self.track
+            }
+        }
     }
 }
 
@@ -100,55 +170,84 @@ mod tests {
         h: 600.0,
     };
 
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
     #[test]
-    fn shrinks_large_images_and_centers() {
+    fn shrinks_but_never_enlarges() {
+        assert_eq!(fit_size((1600, 600), (800, 600)), (800, 300));
+        assert_eq!(fit_size((600, 1200), (800, 600)), (300, 600));
+        assert_eq!(fit_size((101, 100), (800, 600)), (101, 100));
+        assert_eq!(fit_size((100_000, 1), (800, 600)), (800, 1));
+    }
+
+    #[test]
+    fn halves_the_area_for_portrait_pages_only() {
+        let fit = Fit {
+            area: (800, 600),
+            two_pages: true,
+        };
+        assert_eq!(fit.page_size((1000, 1000)), (400, 400));
+        assert_eq!(fit.page_size((1600, 600)), (800, 300));
+        let fit = Fit {
+            two_pages: false,
+            ..fit
+        };
+        assert_eq!(fit.page_size((1000, 1000)), (600, 600));
+    }
+
+    #[test]
+    fn centers_a_single_page() {
         assert_eq!(
-            fit((1600, 600), AREA),
-            Rect {
-                x: 0.0,
-                y: 150.0,
-                w: 800.0,
-                h: 300.0
-            }
-        );
-        assert_eq!(
-            fit((600, 1200), AREA),
-            Rect {
-                x: 250.0,
-                y: 0.0,
-                w: 300.0,
-                h: 600.0
-            }
+            place(&[(101, 100)], AREA, true),
+            [rect(349.0, 250.0, 101.0, 100.0)]
         );
     }
 
     #[test]
-    fn keeps_small_images_at_original_size() {
+    fn puts_two_pages_side_by_side() {
+        let sizes = [(200, 600), (300, 500)];
         assert_eq!(
-            fit((101, 100), AREA),
-            Rect {
-                x: 349.0,
-                y: 250.0,
-                w: 101.0,
-                h: 100.0
-            }
+            place(&sizes, AREA, false),
+            [
+                rect(150.0, 0.0, 200.0, 600.0),
+                rect(350.0, 50.0, 300.0, 500.0)
+            ]
+        );
+        assert_eq!(
+            place(&sizes, AREA, true),
+            [
+                rect(450.0, 0.0, 200.0, 600.0),
+                rect(150.0, 50.0, 300.0, 500.0)
+            ]
         );
     }
 
     #[test]
     fn slider_positions_round_trip() {
-        let layout = Layout::new(1000.0, 700.0, 1.5);
-        for page in 0..37 {
-            assert_eq!(layout.page_at(layout.thumb_x(page, 37), 37), page);
+        for right_to_left in [false, true] {
+            let layout = Layout::new(1000.0, 700.0, 1.5, false, right_to_left);
+            for page in 0..37 {
+                assert_eq!(layout.page_at(layout.thumb_x(page, 37), 37), page);
+            }
+            let (left, right) = if right_to_left { (36, 0) } else { (0, 36) };
+            assert_eq!(layout.page_at(-50.0, 37), left);
+            assert_eq!(layout.page_at(9999.0, 37), right);
+            assert_eq!(layout.page_at(10.0, 0), 0);
+            assert_eq!(layout.read_part(0, 37).w, 0.0);
+            assert_eq!(layout.read_part(36, 37), layout.track);
         }
-        assert_eq!(layout.page_at(-50.0, 37), 36);
-        assert_eq!(layout.page_at(9999.0, 37), 0);
-        assert_eq!(layout.page_at(10.0, 0), 0);
+    }
+
+    #[test]
+    fn fullscreen_uses_the_whole_window() {
+        assert_eq!(Layout::new(800.0, 600.0, 1.0, true, true).image, AREA);
     }
 
     #[test]
     fn survives_a_tiny_window() {
-        let layout = Layout::new(1.0, 1.0, 2.0);
+        let layout = Layout::new(1.0, 1.0, 2.0, false, true);
         assert!(layout.image.h >= 0.0 && layout.track.w > 0.0);
     }
 }

@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, step-2]
   pull_request:
 permissions:
   contents: read
@@ -15,16 +15,32 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Collect the files to ship
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/seaview.exe, LICENSE dist
+          # 7-Zip comes with the runner. Its license asks to be shipped along with the DLL.
+          Copy-Item "$env:ProgramFiles/7-Zip/7z.dll" dist
+          Copy-Item "$env:ProgramFiles/7-Zip/License.txt" dist/7-Zip-License.txt
+          (Get-Item dist/7z.dll).VersionInfo.FileVersion
       - name: Show every fixture once
         shell: pwsh
         run: |
-          $p = Start-Process target/release/seaview.exe -ArgumentList 'tests/fixtures','--bench','bench.txt' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'The viewer did not finish.' }
-          Get-Content bench.txt
-          if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode)" }
+          function Show($path, $failures) {
+            $p = Start-Process dist/seaview.exe -ArgumentList $path, '--bench', 'bench.txt' -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "$path did not finish." }
+            "--- $path"; Get-Content bench.txt
+            if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode)" }
+            if (-not (Select-String -Quiet "^failed_pages=$failures$" bench.txt)) { throw 'Unexpected failures.' }
+          }
           # Exactly one fixture, broken.png, is meant to fail.
-          if (-not (Select-String -Quiet '^failed_pages=1$' bench.txt)) { throw 'Unexpected failures.' }
+          Show tests/fixtures 1
+          foreach ($name in 'book.zip', 'book.7z', 'book.rar', 'book.lzh', 'nested.zip', 'nested.7z') {
+            Show "tests/fixtures/$name" 0
+          }
+          if (Get-ChildItem $env:TEMP/SeaView -ErrorAction Ignore) { throw 'Temporary files were left behind.' }
       - uses: actions/upload-artifact@v4
         with:
           name: seaview
-          path: target/release/seaview.exe
+          path: dist

@@ -1,7 +1,7 @@
 //! Direct2D drawing.
 
 use crate::decode::Pixels;
-use crate::layout::{Layout, Rect, fit};
+use crate::layout::{Layout, Rect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -14,8 +14,12 @@ pub struct Scene<'a> {
     pub scale: f32,
     /// Shown in the middle of the window when there is no image.
     pub message: Option<&'a str>,
+    /// Where each uploaded page goes.
+    pub places: &'a [Rect],
+    pub show_slider: bool,
     /// Current page and page count.
     pub page: (usize, usize),
+    pub label: &'a str,
 }
 
 pub struct Renderer {
@@ -30,8 +34,7 @@ struct Device {
     target: ID2D1HwndRenderTarget,
     context: Option<ID2D1DeviceContext>,
     brush: ID2D1SolidColorBrush,
-    /// The bitmap and the full size of the image it shows.
-    image: Option<(ID2D1Bitmap, (u32, u32))>,
+    images: Vec<ID2D1Bitmap>,
 }
 
 const fn gray(v: f32) -> D2D1_COLOR_F {
@@ -76,7 +79,7 @@ impl Renderer {
     }
 
     /// Creates the device resources if needed. Returns whether they were created now,
-    /// in which case the image has to be uploaded again.
+    /// in which case the pages have to be uploaded again.
     pub fn prepare(&mut self, hwnd: HWND, width: u32, height: u32) -> Result<bool> {
         if self.device.is_some() {
             return Ok(false);
@@ -100,7 +103,7 @@ impl Renderer {
                 context: target.cast().ok(),
                 target,
                 brush,
-                image: None,
+                images: Vec::new(),
             });
         }
         Ok(true)
@@ -114,31 +117,31 @@ impl Renderer {
         }
     }
 
-    pub fn set_image(&mut self, pixels: Option<&Pixels>) -> Result<()> {
+    /// Replaces the pages that are drawn.
+    pub fn set_images(&mut self, pages: &[&Pixels]) -> Result<()> {
         let Some(device) = &mut self.device else {
             return Ok(());
         };
-        device.image = None;
-        if let Some(p) = pixels {
-            let properties = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
+        device.images.clear();
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        for p in pages {
             let size = D2D_SIZE_U {
                 width: p.width,
                 height: p.height,
             };
-            let bitmap = unsafe {
-                let data = p.data.as_ptr().cast();
+            let data = p.data.as_ptr().cast();
+            device.images.push(unsafe {
                 device
                     .target
                     .CreateBitmap(size, Some(data), p.width * 4, &properties)?
-            };
-            device.image = Some((bitmap, p.full_size));
+            });
         }
         Ok(())
     }
@@ -155,8 +158,8 @@ impl Renderer {
             target.BeginDraw();
             target.Clear(Some(&BACKGROUND));
 
-            if let Some((image, full_size)) = &device.image {
-                let to = rect(fit(*full_size, layout.image));
+            for (image, place) in device.images.iter().zip(scene.places) {
+                let to = rect(*place);
                 match &device.context {
                     Some(context) => context.DrawBitmap(
                         image,
@@ -179,39 +182,8 @@ impl Renderer {
                 self.text(device, &format, message, layout.image);
             }
 
-            device.brush.SetColor(&BAR);
-            target.FillRectangle(&rect(layout.slider), &device.brush);
-            let (index, count) = scene.page;
-            if count > 0 {
-                let x = layout.thumb_x(index, count);
-                let track = layout.track;
-                device.brush.SetColor(&TRACK);
-                target.FillRectangle(&rect(track), &device.brush);
-                device.brush.SetColor(&ACCENT);
-                target.FillRectangle(
-                    &rect(Rect {
-                        x,
-                        w: track.x + track.w - x,
-                        ..track
-                    }),
-                    &device.brush,
-                );
-                let radius = 6.0 * scene.scale;
-                let thumb = D2D1_ELLIPSE {
-                    point: windows_numerics::Vector2 {
-                        x,
-                        y: track.y + track.h / 2.0,
-                    },
-                    radiusX: radius,
-                    radiusY: radius,
-                };
-                target.FillEllipse(&thumb, &device.brush);
-                self.text(
-                    device,
-                    &format,
-                    &format!("{} / {count}", index + 1),
-                    layout.label,
-                );
+            if scene.show_slider {
+                self.slider(device, &format, scene);
             }
 
             if let Err(error) = target.EndDraw(None, None) {
@@ -224,6 +196,34 @@ impl Renderer {
             }
         }
         Ok(true)
+    }
+
+    unsafe fn slider(&self, device: &Device, format: &IDWriteTextFormat, scene: &Scene) {
+        let (target, brush, layout) = (&device.target, &device.brush, &scene.layout);
+        let (index, count) = scene.page;
+        unsafe {
+            brush.SetColor(&BAR);
+            target.FillRectangle(&rect(layout.slider), brush);
+            if count == 0 {
+                return;
+            }
+            let track = layout.track;
+            brush.SetColor(&TRACK);
+            target.FillRectangle(&rect(track), brush);
+            brush.SetColor(&ACCENT);
+            target.FillRectangle(&rect(layout.read_part(index, count)), brush);
+            let radius = 6.0 * scene.scale;
+            let thumb = D2D1_ELLIPSE {
+                point: windows_numerics::Vector2 {
+                    x: layout.thumb_x(index, count),
+                    y: track.y + track.h / 2.0,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            target.FillEllipse(&thumb, brush);
+            self.text(device, format, scene.label, layout.label);
+        }
     }
 
     unsafe fn text(&self, device: &Device, format: &IDWriteTextFormat, text: &str, area: Rect) {
