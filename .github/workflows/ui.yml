@@ -1,0 +1,20 @@
+name: UI debug
+on:
+  push:
+    branches: [dark]
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --locked
+      - uses: actions/checkout@v4
+        with: { ref: main, path: base }
+      - run: cargo build --release --locked
+        working-directory: base
+      - shell: pwsh
+        run: ./dark-debug.ps1
