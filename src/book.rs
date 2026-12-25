@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-const IMAGES: &[&str] =
-    &["bmp", "dib", "jpg", "jpeg", "jpe", "jfif", "gif", "tif", "tiff", "png", "ico"];
+const IMAGES: &[&str] = &[
+    "bmp", "dib", "jpg", "jpeg", "jpe", "jfif", "gif", "tif", "tiff", "png", "ico", "svg", "svgz",
+];
+const VIDEOS: &[&str] =
+    &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "ts", "m2ts"];
 const ARCHIVES: &[&str] = &["zip", "cbz", "rar", "cbr", "7z", "cb7", "lzh", "lha"];
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -22,6 +25,24 @@ pub fn is_image(path: &Path) -> bool {
 
 pub fn is_archive(path: &Path) -> bool {
     has_extension(path, ARCHIVES)
+}
+
+pub fn is_pdf(path: &Path) -> bool {
+    has_extension(path, &["pdf"])
+}
+
+/// These play only if Windows has the codecs.
+pub fn is_video(path: &Path) -> bool {
+    has_extension(path, VIDEOS)
+}
+
+/// Whether a file is a book of its own.
+pub fn is_book(path: &Path) -> bool {
+    is_archive(path) || is_pdf(path) || is_video(path)
+}
+
+pub fn is_svg(path: &Path) -> bool {
+    has_extension(path, &["svg", "svgz"])
 }
 
 /// Compares paths folder by folder, so that a folder's content stays together.
@@ -76,6 +97,8 @@ pub enum Source {
     File(PathBuf),
     #[cfg(windows)]
     Entry(Arc<crate::archive::Container>, u32),
+    #[cfg(windows)]
+    Pdf(Arc<crate::pdf::Document>, u32),
 }
 
 pub struct Page {
@@ -83,10 +106,10 @@ pub struct Page {
     pub source: Source,
 }
 
-/// The pages of one folder or archive. An archive's pages arrive while it is being listed.
+/// The pages of one folder, archive or PDF. Those of an archive arrive while it is being listed.
 #[derive(Default)]
 pub struct Book {
-    /// The folder or the archive.
+    /// The folder or the file.
     pub location: PathBuf,
     pub pages: Vec<Page>,
     pub is_listing: bool,
@@ -146,7 +169,7 @@ pub fn neighbor(location: &Path, forward: bool) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir() || is_archive(path))
+        .filter(|path| path.is_dir() || is_book(path))
         .map(|path| (file_name(&path), path))
         .filter(|(name, _)| {
             let wanted = if forward { Ordering::Greater } else { Ordering::Less };

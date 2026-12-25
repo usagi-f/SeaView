@@ -22,6 +22,15 @@ pub fn fit_size(image: (u32, u32), area: (u32, u32)) -> (u32, u32) {
     (side(iw), side(ih))
 }
 
+/// The size to treat a vector image as. It has no pixels of its own, so it always fills the
+/// area that it has to fit in, and stays sharp for a good while when it is magnified.
+pub fn vector_size(width: f32, height: f32) -> (u32, u32) {
+    const LONG_SIDE: f32 = 8192.0;
+    let scale = LONG_SIDE / width.max(height).max(f32::MIN_POSITIVE);
+    let side = |v: f32| ((v * scale).round() as u32).max(1);
+    (side(width), side(height))
+}
+
 /// Wide pages take a whole spread on their own.
 pub fn is_wide(image: (u32, u32)) -> bool {
     image.0 > image.1

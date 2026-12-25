@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Creates the archive fixtures. Needs the 7z command.
+"""Creates the archive and PDF fixtures. Needs the 7z command.
 
 7-Zip cannot create RAR and LZH archives, so those are written here byte by byte, with
 uncompressed content.
@@ -89,6 +89,36 @@ def write_lzh(path, files):
     path.write_bytes(out + b"\0")
 
 
+def write_pdf(path, pages):
+    """Each page is a size and its content, in PDF drawing commands."""
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Count {len(pages)} /Kids [{kids}] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, ((width, height), content) in enumerate(pages):
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] "
+            f"/Resources << /Font << /F 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>"
+        )
+        objects.append(f"<< /Length {len(content)} >>\nstream\n{content}\nendstream")
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    table = "".join(f"{offset:010} 00000 n \n" for offset in offsets)
+    size = len(objects) + 1
+    out += f"xref\n0 {size}\n0000000000 65535 f \n{table}"
+    out += f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{out.index('xref')}\n%%EOF\n"
+    path.write_bytes(out.encode())
+
+
+# Red on the left and blue on the right, like the images.
+HALVES = "1 0 0 rg 0 0 100 300 re f 0 0 1 rg 100 0 100 300 re f"
+TEXT = "BT /F 60 Tf 20 60 Td (Page 2) Tj ET"
+write_pdf(FIXTURES / "book.pdf", [((200, 300), HALVES), ((300, 150), TEXT), ((200, 300), HALVES)])
+
 write_zip(FIXTURES / "book.zip", FILES | {"__MACOSX/._1.png": b"resource fork"})
 write_zip(FIXTURES / "zip-inside.cbr", FILES, zipfile.ZIP_STORED)
 write_7z(FIXTURES / "book.7z", FILES)
@@ -108,3 +138,11 @@ with tempfile.TemporaryDirectory() as folder:
     }
 write_zip(FIXTURES / "nested.zip", nested)
 write_7z(FIXTURES / "nested.7z", nested)
+write_zip(
+    FIXTURES / "mixed.zip",
+    {
+        "1.svg": (FIXTURES / "basic.svg").read_bytes(),
+        "2.pdf": (FIXTURES / "book.pdf").read_bytes(),
+        "3.png": IMAGE,
+    },
+)

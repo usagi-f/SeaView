@@ -1,6 +1,6 @@
 //! The state of the bookshelf: the folder that is listed, its order, and what has been read.
 
-use crate::book::{is_archive, is_image, natural_cmp};
+use crate::book::{is_archive, is_image, is_pdf, is_video, natural_cmp};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io;
@@ -11,6 +11,8 @@ use std::time::SystemTime;
 pub enum Kind {
     Folder,
     Archive,
+    Pdf,
+    Video,
     Image,
 }
 
@@ -78,6 +80,8 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
             _ if is_hidden(&metadata) => continue,
             _ if is_folder => Kind::Folder,
             _ if is_archive(&path) => Kind::Archive,
+            _ if is_pdf(&path) => Kind::Pdf,
+            _ if is_video(&path) => Kind::Video,
             _ if is_image(&path) => Kind::Image,
             _ => continue,
         };

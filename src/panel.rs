@@ -90,6 +90,8 @@ struct Icons {
     list: isize,
     folder: i32,
     archive: i32,
+    pdf: i32,
+    video: i32,
     image: i32,
     computer: i32,
 }
@@ -499,6 +501,8 @@ fn read_icons() -> Reply {
         list,
         folder,
         archive: icon("a.zip"),
+        pdf: icon("a.pdf"),
+        video: icon("a.mp4"),
         image: icon("a.jpg"),
         computer: computer.iSysImageIndex,
     })
@@ -1028,6 +1032,8 @@ fn draw_row(list: HWND, draw: &NMCUSTOMDRAW) {
         let icon = match entry.kind {
             Kind::Folder => p.icons.folder,
             Kind::Archive => p.icons.archive,
+            Kind::Pdf => p.icons.pdf,
+            Kind::Video => p.icons.video,
             Kind::Image => p.icons.image,
         };
         let size = unsafe { GetSystemMetrics(SM_CYSMICON) };

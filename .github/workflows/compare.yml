@@ -2,8 +2,7 @@ name: Compare with NeeView
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: [scripts/compare.ps1, .github/workflows/compare.yml]
+    branches: [main, step-4]
 permissions:
   contents: read
 jobs:

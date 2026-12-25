@@ -22,6 +22,9 @@ pub enum Status {
     OpenFailed,
     /// Archives need 7z.dll, which is missing.
     No7z,
+    /// The book is a video, which covers the image area.
+    Video,
+    VideoFailed,
 }
 
 pub struct Reader {
