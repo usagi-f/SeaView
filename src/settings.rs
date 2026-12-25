@@ -15,8 +15,8 @@ pub struct Settings {
     pub show_shelf: bool,
     /// Whether images smaller than the window grow to fill it.
     pub enlarge: bool,
-    /// Whether the window was in fullscreen last, so that it starts like that again.
-    pub fullscreen: bool,
+    /// Whether the window was maximized last, so that it starts like that again.
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -29,7 +29,7 @@ impl Default for Settings {
             slideshow_seconds: 5,
             show_shelf: true,
             enlarge: true,
-            fullscreen: false,
+            maximized: false,
         }
     }
 }
@@ -77,7 +77,7 @@ impl Settings {
                 }
                 ("show_shelf", Ok(on)) => settings.show_shelf = on,
                 ("enlarge", Ok(on)) => settings.enlarge = on,
-                ("fullscreen", Ok(on)) => settings.fullscreen = on,
+                ("maximized", Ok(on)) => settings.maximized = on,
                 ("two_pages", Ok(on)) => settings.two_pages = on,
                 ("first_alone", Ok(on)) => settings.first_alone = on,
                 ("right_to_left", Ok(on)) => settings.right_to_left = on,
@@ -89,14 +89,14 @@ impl Settings {
 
     fn to_text(self) -> String {
         let mut text = format!(
-            "two_pages={}\nfirst_alone={}\nright_to_left={}\nslideshow_seconds={}\nshow_shelf={}\nenlarge={}\nfullscreen={}\n",
+            "two_pages={}\nfirst_alone={}\nright_to_left={}\nslideshow_seconds={}\nshow_shelf={}\nenlarge={}\nmaximized={}\n",
             self.two_pages,
             self.first_alone,
             self.right_to_left,
             self.slideshow_seconds,
             self.show_shelf,
             self.enlarge,
-            self.fullscreen
+            self.maximized
         );
         if let Some(lang) = self.lang {
             text += &format!("lang={}\n", lang.code());
@@ -119,7 +119,7 @@ mod tests {
             slideshow_seconds: 30,
             show_shelf: false,
             enlarge: false,
-            fullscreen: true,
+            maximized: true,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
