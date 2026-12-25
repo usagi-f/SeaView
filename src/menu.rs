@@ -25,6 +25,7 @@ pub const ZOOM_OUT: u32 = 403;
 pub const ROTATE_LEFT: u32 = 404;
 pub const ROTATE_RIGHT: u32 = 405;
 pub const RESET_VIEW: u32 = 406;
+pub const ENLARGE: u32 = 408;
 /// The first of the commands for `INTERVALS`.
 pub const INTERVAL: u32 = 410;
 /// The slideshow intervals to choose from, in seconds.
@@ -81,6 +82,7 @@ pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
         (ROTATE_LEFT, t.rotate_left),
         (ROTATE_RIGHT, t.rotate_right),
         (RESET_VIEW, t.reset_view),
+        (ENLARGE, t.enlarge),
         (0, ""),
         (SLIDESHOW, t.slideshow),
     ])?;
@@ -90,6 +92,9 @@ pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
             if seconds == settings.slideshow_seconds {
                 CheckMenuItem(interval, id, MF_CHECKED.0);
             }
+        }
+        if settings.enlarge {
+            CheckMenuItem(view, ENLARGE, MF_CHECKED.0);
         }
         if settings.show_shelf {
             CheckMenuItem(view, BOOKSHELF, MF_CHECKED.0);

@@ -696,6 +696,7 @@ fn command(hwnd: HWND, id: u32) {
             change_settings(hwnd, |s| s.lang = Some(lang));
             panel::set_text(lang.text());
         }
+        menu::ENLARGE => change_settings(hwnd, |s| s.enlarge = !s.enlarge),
         menu::BOOKSHELF => {
             change_settings(hwnd, |s| s.show_shelf = !s.show_shelf);
             arrange_children(frame(hwnd));
@@ -713,7 +714,7 @@ fn command(hwnd: HWND, id: u32) {
         }
         menu::ROTATE_LEFT | menu::ROTATE_RIGHT => {
             with_app(|app| {
-                let max_zoom = app.reader.original_zoom();
+                let max_zoom = app.reader.max_fit_zoom();
                 app.change_view(|view, content, area| {
                     view.quarter_turn(id == menu::ROTATE_RIGHT, content, area, max_zoom);
                 })

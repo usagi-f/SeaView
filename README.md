@@ -28,6 +28,8 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 - A bookshelf panel with a folder tree and the content of the selected folder: sorting by name or
   date, search, quick access, a home folder, back and forward, and check marks on books that have
   been opened
+- Every image fits the window: large ones shrink, and small ones grow unless that is turned off in
+  the View menu
 - Moving, zooming and rotating pages, and a loupe
 - Touch gestures
 - Fullscreen and slideshow

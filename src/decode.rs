@@ -151,7 +151,7 @@ mod tests {
         }
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
         let source = Source::File(dir.join(name));
-        decode(&factory()?, &source, Fit { area, two_pages: false }, 1)
+        decode(&factory()?, &source, Fit { area, two_pages: false, enlarge: false }, 1)
     }
 
     /// Checks one pixel (BGRA), allowing for lossy compression.
