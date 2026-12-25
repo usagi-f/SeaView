@@ -918,6 +918,8 @@ fn arrange() {
     }
     let bar = unsafe { GetSystemMetrics(SM_CXVSCROLL) };
     send(h.list, LVM_SETCOLUMNWIDTH, 0, (list_width - bar).max(1) as isize);
+    // The marks at the right end of the rows have moved.
+    invalidate(h.list);
     invalidate(h.panel);
 }
 

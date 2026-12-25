@@ -256,6 +256,12 @@ impl Reader {
         previous.is_some_and(|page| self.move_to(Anchor::EndingAt(page)))
     }
 
+    /// Moves by a single page even in a two-page spread, which changes the pages that are paired.
+    pub fn shift(&mut self, forward: bool) -> bool {
+        let page = spread::shifted(self.anchor, self.count(), self.settings.two_pages, forward);
+        page.is_some_and(|page| self.move_to(Anchor::StartingAt(page)))
+    }
+
     pub fn go_to(&mut self, page: usize) -> bool {
         let last = self.count().saturating_sub(1);
         if page < last || last == 0 {

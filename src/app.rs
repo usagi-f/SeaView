@@ -18,7 +18,7 @@ use crate::render::{Renderer, Scene};
 use crate::settings::Settings;
 use crate::video::{Video, WM_VIDEO};
 use crate::view::{Point, View};
-use crate::{pdf, sevenzip, temp};
+use crate::{dark, pdf, sevenzip, temp};
 use input::{Mouse, ZOOM_STEP};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -119,6 +119,7 @@ pub fn run() -> Result<i32> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
 
         let settings = Settings::load();
+        dark::darken_menus();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let frame_class = WNDCLASSW {
             lpfnWndProc: Some(frame_proc),
@@ -152,6 +153,7 @@ pub fn run() -> Result<i32> {
             Some(instance),
             None,
         )?;
+        dark::darken_title_bar(frame);
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             canvas_class.lpszClassName,
@@ -819,6 +821,8 @@ fn command(hwnd: HWND, id: u32) {
         }
         menu::PREV => turn(hwnd, Reader::previous),
         menu::NEXT => turn(hwnd, Reader::next),
+        menu::PREV_ONE => turn(hwnd, |reader| reader.shift(false)),
+        menu::NEXT_ONE => turn(hwnd, |reader| reader.shift(true)),
         menu::FIRST => turn(hwnd, |reader| reader.go_to(0)),
         menu::LAST => turn(hwnd, |reader| reader.go_to(usize::MAX)),
         menu::PREV_BOOK => open_neighbor(hwnd, false),
@@ -902,6 +906,13 @@ fn dropped_path(drop: HDROP) -> PathBuf {
 extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let canvas = with_app(|app| app.hwnd);
     match (msg, canvas) {
+        (dark::WM_UAHDRAWMENU, _) => dark::draw_menu_bar(hwnd, lparam),
+        (dark::WM_UAHDRAWMENUITEM, _) => dark::draw_menu_item(hwnd, lparam),
+        (WM_NCPAINT | WM_NCACTIVATE, _) => {
+            let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            dark::hide_menu_line(hwnd);
+            return result;
+        }
         // The children cover the whole client area.
         (WM_ERASEBKGND, _) => return LRESULT(1),
         // A minimized window has no size worth decoding for.

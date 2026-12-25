@@ -20,6 +20,8 @@ mod archive;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
+mod dark;
+#[cfg(windows)]
 mod decode;
 #[cfg(windows)]
 mod loader;

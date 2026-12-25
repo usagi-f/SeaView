@@ -35,6 +35,7 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 - Moving, zooming and rotating pages, and a loupe
 - Touch gestures
 - Fullscreen and slideshow
+- Dark colors in the whole window, including the title bar and the menus
 - Starts maximized if it was maximized when it was closed
 - Decoding ahead, so that the next pages appear at once
 - Opening files, folders and archives from the menu, by drag and drop, or from the command line
@@ -51,6 +52,7 @@ The defaults follow NeeView.
 | --- | --- |
 | Next page | Left, left click, wheel down |
 | Previous page | Right, right click, wheel up |
+| Forward / back by one page, to change which pages form a spread | Shift+Left / Shift+Right |
 | First / last page | Ctrl+Right / Ctrl+Left |
 | Previous / next folder or archive | Up / Down |
 | Go to a page | Drag the slider at the bottom |
