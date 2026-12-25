@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $neeview = Get-ChildItem neeview -Recurse -Filter NeeView.exe | Select-Object -First 1
-          ./scripts/compare.ps1 -Viewers target/release/seaview.exe, $neeview.FullName -ScreenshotDir shots -Launches 1 -Pages 4
+          ./scripts/compare.ps1 -Viewers target/release/seaview.exe, $neeview.FullName -ScreenshotDir shots
       - name: Print screenshots (debug)
         if: always()
         shell: pwsh

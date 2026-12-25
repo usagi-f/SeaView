@@ -30,7 +30,8 @@ struct Device {
     target: ID2D1HwndRenderTarget,
     context: Option<ID2D1DeviceContext>,
     brush: ID2D1SolidColorBrush,
-    image: Option<ID2D1Bitmap>,
+    /// The bitmap and the full size of the image it shows.
+    image: Option<(ID2D1Bitmap, (u32, u32))>,
 }
 
 const fn gray(v: f32) -> D2D1_COLOR_F {
@@ -105,12 +106,6 @@ impl Renderer {
         Ok(true)
     }
 
-    pub fn max_side(&self) -> Option<u32> {
-        self.device
-            .as_ref()
-            .map(|d| unsafe { d.target.GetMaximumBitmapSize() })
-    }
-
     pub fn resize(&mut self, width: u32, height: u32) {
         if let Some(device) = &self.device
             && unsafe { device.target.Resize(&D2D_SIZE_U { width, height }) }.is_err()
@@ -137,12 +132,13 @@ impl Renderer {
                 width: p.width,
                 height: p.height,
             };
-            device.image = Some(unsafe {
+            let bitmap = unsafe {
                 let data = p.data.as_ptr().cast();
                 device
                     .target
                     .CreateBitmap(size, Some(data), p.width * 4, &properties)?
-            });
+            };
+            device.image = Some((bitmap, p.full_size));
         }
         Ok(())
     }
@@ -159,9 +155,8 @@ impl Renderer {
             target.BeginDraw();
             target.Clear(Some(&BACKGROUND));
 
-            if let Some(image) = &device.image {
-                let size = image.GetPixelSize();
-                let to = rect(fit((size.width, size.height), layout.image));
+            if let Some((image, full_size)) = &device.image {
+                let to = rect(fit(*full_size, layout.image));
                 match &device.context {
                     Some(context) => context.DrawBitmap(
                         image,

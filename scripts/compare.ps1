@@ -17,7 +17,7 @@ param(
     [string] $ScreenshotDir
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
 
 Add-Type -TypeDefinition @'
 using System;
@@ -34,6 +34,7 @@ public static class Probe {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -79,9 +80,12 @@ public static class Probe {
         keybd_event(vk, 0, e | 2u, UIntPtr.Zero);
     }
 
-    public static void Focus(int pid) {
+    // Gives every viewer the same window size, and the keyboard.
+    public static void Arrange(int pid) {
         RECT r;
-        SetForegroundWindow(Window(pid, out r));
+        IntPtr hwnd = Window(pid, out r);
+        MoveWindow(hwnd, 20, 20, 980, 700, true);
+        SetForegroundWindow(hwnd);
     }
 
     public static Stopwatch PressLeft() {
@@ -131,6 +135,18 @@ function Stop-Viewer($process) {
     if (-not $process.WaitForExit(5000)) { $process.Kill(); $process.WaitForExit() }
 }
 
+# Accepts a first-run dialog, such as NeeView's initial settings, with its default choices.
+function Confirm-FirstRun($process) {
+    $ae = [Windows.Automation.AutomationElement]
+    $ofProcess = [Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $process.Id)
+    $isOk = [Windows.Automation.PropertyCondition]::new($ae::NameProperty, 'OK')
+    $window = $ae::RootElement.FindFirst('Children', $ofProcess)
+    $button = if ($window) { $window.FindFirst('Descendants', $isOk) }
+    if (-not $button) { return }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep 5
+}
+
 function Save-Screenshot($name) {
     if (-not $ScreenshotDir) { return }
     New-Item -ItemType Directory -Force $ScreenshotDir | Out-Null
@@ -156,6 +172,7 @@ try {
         # The first launch creates settings and fills the disk cache, so it is reported apart.
         $run = Start-Viewer $exe
         $firstLaunch = $run.Time
+        if ($firstLaunch -lt 0) { Confirm-FirstRun $run.Process }
         Start-Sleep 2
         Save-Screenshot "$name-first"
         Stop-Viewer $run.Process
@@ -170,8 +187,8 @@ try {
         Start-Sleep 2
         $run.Process.Refresh()
         $idle = $run.Process.PrivateMemorySize64 / 1MB
-        [Probe]::Focus($run.Process.Id)
-        Start-Sleep -Milliseconds 500
+        [Probe]::Arrange($run.Process.Id)
+        Start-Sleep 2
         $missed = 0
         $turns = for ($i = 1; $i -lt $Pages; $i++) {
             $watch = [Probe]::PressLeft()
@@ -184,7 +201,7 @@ try {
         $run.Process.Refresh()
         [pscustomobject]@{
             Viewer = $name
-            'First launch ms' = [Math]::Round($firstLaunch, 1)
+            'First launch ms' = if ($firstLaunch -ge 0) { [Math]::Round($firstLaunch, 1) } else { 'stopped by a dialog' }
             'Launch ms (median)' = Get-Median $launchTimes
             'Launches seen' = @($launchTimes).Count
             'Page turn ms (median)' = Get-Median $turns
