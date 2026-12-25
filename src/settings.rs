@@ -13,6 +13,8 @@ pub struct Settings {
     /// Seconds between the pages of a slideshow.
     pub slideshow_seconds: u32,
     pub show_shelf: bool,
+    /// Whether images smaller than the window grow to fill it.
+    pub enlarge: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             right_to_left: true,
             slideshow_seconds: 5,
             show_shelf: true,
+            enlarge: true,
         }
     }
 }
@@ -70,6 +73,7 @@ impl Settings {
                     }
                 }
                 ("show_shelf", Ok(on)) => settings.show_shelf = on,
+                ("enlarge", Ok(on)) => settings.enlarge = on,
                 ("two_pages", Ok(on)) => settings.two_pages = on,
                 ("first_alone", Ok(on)) => settings.first_alone = on,
                 ("right_to_left", Ok(on)) => settings.right_to_left = on,
@@ -81,12 +85,13 @@ impl Settings {
 
     fn to_text(self) -> String {
         let mut text = format!(
-            "two_pages={}\nfirst_alone={}\nright_to_left={}\nslideshow_seconds={}\nshow_shelf={}\n",
+            "two_pages={}\nfirst_alone={}\nright_to_left={}\nslideshow_seconds={}\nshow_shelf={}\nenlarge={}\n",
             self.two_pages,
             self.first_alone,
             self.right_to_left,
             self.slideshow_seconds,
-            self.show_shelf
+            self.show_shelf,
+            self.enlarge
         );
         if let Some(lang) = self.lang {
             text += &format!("lang={}\n", lang.code());
@@ -108,6 +113,7 @@ mod tests {
             right_to_left: false,
             slideshow_seconds: 30,
             show_shelf: false,
+            enlarge: false,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
