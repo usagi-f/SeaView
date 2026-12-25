@@ -1,5 +1,6 @@
 //! `--bench <report>`: shows every page once, writes timings to a file and exits.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::FILETIME;
@@ -10,6 +11,8 @@ pub struct Bench {
     report: PathBuf,
     first_image: Option<Duration>,
     turned_at: Instant,
+    /// The pages measured last, to tell a new page from a repeated frame.
+    last: Option<Range<usize>>,
     turns: Vec<Duration>,
     failures: usize,
 }
@@ -20,6 +23,7 @@ impl Bench {
             report,
             first_image: None,
             turned_at: Instant::now(),
+            last: None,
             turns: Vec::new(),
             failures: 0,
         }
@@ -29,8 +33,12 @@ impl Bench {
         self.turned_at = Instant::now();
     }
 
-    /// Records a page that has just been presented, or that failed to decode.
-    pub fn page_shown(&mut self, ok: bool) {
+    /// Records pages that have just been presented, or that failed to decode.
+    pub fn page_shown(&mut self, pages: Range<usize>, ok: bool) {
+        if self.last.as_ref() == Some(&pages) {
+            return;
+        }
+        self.last = Some(pages);
         self.failures += usize::from(!ok);
         if self.first_image.is_none() {
             self.first_image = Some(since_process_start());

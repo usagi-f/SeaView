@@ -1,17 +1,12 @@
-//! Image decoding with the Windows Imaging Component, on a worker thread.
+//! Image decoding with the Windows Imaging Component.
 
-use crate::layout::fit_size;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use windows::Win32::Foundation::{GENERIC_READ, HWND, LPARAM, WPARAM};
+use crate::book::Source;
+use crate::layout::Fit;
+use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt16};
 use windows::Win32::System::Com::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{HSTRING, Interface, Result, w};
-
-/// Posted to the window when a decoded page is ready to be received.
-pub const WM_DECODED: u32 = WM_APP + 1;
 
 /// Premultiplied 32-bit BGRA pixels, scaled to the size at which they are shown.
 pub struct Pixels {
@@ -22,101 +17,36 @@ pub struct Pixels {
     pub data: Vec<u8>,
 }
 
-struct Request {
-    id: u64,
-    path: PathBuf,
-    /// The area that the image has to fit in.
-    area: (u32, u32),
+pub fn factory() -> Result<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
-pub struct Response {
-    pub id: u64,
-    pub result: Result<Pixels>,
-}
-
-pub struct Decoder {
-    requests: Sender<Request>,
-    responses: Receiver<Response>,
-    last_id: u64,
-}
-
-impl Decoder {
-    pub fn new(hwnd: HWND) -> Self {
-        let (requests, request_rx) = channel::<Request>();
-        let (response_tx, responses) = channel();
-        let hwnd = hwnd.0 as usize;
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let factory: Result<IWICImagingFactory> =
-                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
-            while let Ok(mut request) = request_rx.recv() {
-                // While paging quickly only the newest page matters.
-                while let Ok(newer) = request_rx.try_recv() {
-                    request = newer;
-                }
-                let result = match &factory {
-                    Ok(factory) => decode(factory, &request.path, request.area),
-                    Err(error) => Err(error.clone()),
-                };
-                if response_tx
-                    .send(Response {
-                        id: request.id,
-                        result,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                unsafe {
-                    let hwnd = HWND(hwnd as *mut _);
-                    let _ = PostMessageW(Some(hwnd), WM_DECODED, WPARAM(0), LPARAM(0));
-                }
-            }
-        });
-        Self {
-            requests,
-            responses,
-            last_id: 0,
-        }
-    }
-
-    pub fn request(&mut self, path: &Path, area: (u32, u32)) {
-        self.last_id += 1;
-        let _ = self.requests.send(Request {
-            id: self.last_id,
-            path: path.into(),
-            area,
-        });
-    }
-
-    /// Makes any decode still in flight stale.
-    pub fn cancel(&mut self) {
-        self.last_id += 1;
-    }
-
-    /// Returns the newest page's result, dropping results of pages already left.
-    pub fn receive(&self) -> Option<Result<Pixels>> {
-        self.responses
-            .try_iter()
-            .find(|r| r.id == self.last_id)
-            .map(|r| r.result)
-    }
-}
-
-/// Decodes one image at the size at which it fits the area.
+/// Decodes one page at the size at which it is shown.
 ///
 /// Asking for the final size up front is much faster than scaling later, because the JPEG
 /// decoder can skip most of its work, and it keeps memory use independent of the image size.
-pub fn decode(factory: &IWICImagingFactory, path: &Path, area: (u32, u32)) -> Result<Pixels> {
+pub fn decode(factory: &IWICImagingFactory, source: &Source, fit: Fit) -> Result<Pixels> {
+    // Declared first, so that it outlives the decoder that reads from it.
+    let bytes;
     unsafe {
-        let decoder = factory.CreateDecoderFromFilename(
-            &HSTRING::from(path),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand,
-        )?;
+        let decoder = match source {
+            Source::File(path) => factory.CreateDecoderFromFilename(
+                &HSTRING::from(path.as_path()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?,
+            Source::Entry(container, index) => {
+                bytes = container.read(*index)?;
+                let stream = factory.CreateStream()?;
+                stream.InitializeFromMemory(&bytes)?;
+                factory.CreateDecoderFromStream(
+                    &stream,
+                    std::ptr::null(),
+                    WICDecodeMetadataCacheOnDemand,
+                )?
+            }
+        };
         let frame = best_frame(&decoder)?;
         let orientation = orientation(&frame);
         // Turned by 90 or 270 degrees, so width and height swap places.
@@ -126,7 +56,7 @@ pub fn decode(factory: &IWICImagingFactory, path: &Path, area: (u32, u32)) -> Re
         let mut stored = (0, 0);
         frame.GetSize(&mut stored.0, &mut stored.1)?;
         let full_size = turn(stored);
-        let (width, height) = fit_size(full_size, area);
+        let (width, height) = fit.page_size(full_size);
         let scaled = turn((width, height));
 
         let mut source: IWICBitmapSource = frame.cast()?;
@@ -213,17 +143,24 @@ unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOption
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn decode_fixture(name: &str, area: (u32, u32)) -> Result<Pixels> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests")
-                .join("fixtures");
-            decode(&factory, &dir.join(name), area)
         }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures");
+        let source = Source::File(dir.join(name));
+        decode(
+            &factory()?,
+            &source,
+            Fit {
+                area,
+                two_pages: false,
+            },
+        )
     }
 
     /// Checks one pixel (BGRA), allowing for lossy compression.

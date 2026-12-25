@@ -3,6 +3,26 @@
 use crate::i18n::Lang;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `None` follows the language of Windows.
+    pub lang: Option<Lang>,
+    pub two_pages: bool,
+    pub first_alone: bool,
+    pub right_to_left: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            lang: None,
+            two_pages: false,
+            first_alone: false,
+            right_to_left: true,
+        }
+    }
+}
+
 fn file() -> Option<PathBuf> {
     Some(
         PathBuf::from(std::env::var_os("APPDATA")?)
@@ -11,16 +31,76 @@ fn file() -> Option<PathBuf> {
     )
 }
 
-pub fn load_lang() -> Option<Lang> {
-    let text = std::fs::read_to_string(file()?).ok()?;
-    text.lines()
-        .find_map(|line| Lang::from_code(line.strip_prefix("lang=")?))
+impl Settings {
+    pub fn load() -> Self {
+        let text = file().and_then(|path| std::fs::read_to_string(path).ok());
+        Self::parse(&text.unwrap_or_default())
+    }
+
+    /// Best effort: a read-only profile must not stop the viewer from working.
+    pub fn save(&self) {
+        if let Some(path) = file() {
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            let _ = std::fs::write(path, self.to_text());
+        }
+    }
+
+    /// Skips lines that it does not understand, so that versions can share the file.
+    fn parse(text: &str) -> Self {
+        let mut settings = Self::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            let flag = value.trim().parse::<bool>();
+            match (key.trim(), flag) {
+                ("lang", _) => settings.lang = Lang::from_code(value),
+                ("two_pages", Ok(on)) => settings.two_pages = on,
+                ("first_alone", Ok(on)) => settings.first_alone = on,
+                ("right_to_left", Ok(on)) => settings.right_to_left = on,
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    fn to_text(self) -> String {
+        let mut text = format!(
+            "two_pages={}\nfirst_alone={}\nright_to_left={}\n",
+            self.two_pages, self.first_alone, self.right_to_left
+        );
+        if let Some(lang) = self.lang {
+            text += &format!("lang={}\n", lang.code());
+        }
+        text
+    }
 }
 
-/// Best effort: a read-only profile must not stop the viewer from working.
-pub fn save_lang(lang: Lang) {
-    if let Some(path) = file() {
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let _ = std::fs::write(path, format!("lang={}\n", lang.code()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips() {
+        let settings = Settings {
+            lang: Some(Lang::Ja),
+            two_pages: true,
+            first_alone: true,
+            right_to_left: false,
+        };
+        assert_eq!(Settings::parse(&settings.to_text()), settings);
+        assert_eq!(
+            Settings::parse(&Settings::default().to_text()),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn ignores_what_it_does_not_understand() {
+        let text = "lang=fr\nfuture=1\ntwo_pages=maybe\nno equals sign\nfirst_alone=true\r\n";
+        assert_eq!(
+            Settings::parse(text),
+            Settings {
+                first_alone: true,
+                ..Settings::default()
+            }
+        );
     }
 }
