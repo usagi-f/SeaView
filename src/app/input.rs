@@ -336,6 +336,25 @@ impl App {
     }
 }
 
+/// Passes on a key that was pressed in the bookshelf, unless its controls need it.
+/// Returns whether it was used.
+pub fn key_from_panel(hwnd: HWND, control: HWND, pressed: VIRTUAL_KEY) -> bool {
+    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    if pressed == VK_ESCAPE {
+        let _ = unsafe { SetFocus(Some(hwnd)) };
+        return true;
+    }
+    let is_ours = if ctrl {
+        matches!(pressed, VK_O | VK_1 | VK_2 | VK_0 | VK_L | VK_R)
+    } else {
+        matches!(pressed, VK_F5 | VK_F11) || (pressed == VK_B && !panel::is_search(control))
+    };
+    if is_ours {
+        key(hwnd, pressed);
+    }
+    is_ours
+}
+
 /// The default keys follow NeeView where it has any.
 pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
@@ -353,6 +372,7 @@ pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
         },
         VK_UP => menu::PREV_BOOK,
         VK_DOWN => menu::NEXT_BOOK,
+        VK_B if !ctrl => menu::BOOKSHELF,
         VK_F5 => menu::SLIDESHOW,
         VK_F11 => menu::FULLSCREEN,
         VK_ESCAPE if slideshow => menu::SLIDESHOW,

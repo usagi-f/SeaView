@@ -8,6 +8,7 @@ mod gesture;
 mod i18n;
 mod layout;
 mod settings;
+mod shelf;
 mod spread;
 mod view;
 
@@ -23,6 +24,8 @@ mod decode;
 mod loader;
 #[cfg(windows)]
 mod menu;
+#[cfg(windows)]
+mod panel;
 #[cfg(windows)]
 mod reader;
 #[cfg(windows)]

@@ -1,15 +1,18 @@
-//! The main window: input and painting.
+//! The main window: a frame with the menu, which holds the bookshelf and the canvas.
+//!
+//! The canvas shows the pages and gets the input. Unless noted, `hwnd` is the canvas here.
 
 mod input;
 
 use crate::archive;
 use crate::bench::Bench;
-use crate::book::{Book, Page, is_archive, neighbor};
+use crate::book::{Book, Page, Source, is_archive, neighbor};
 use crate::gesture::Touch;
 use crate::i18n::Lang;
 use crate::layout::{Layout, Rect, place};
 use crate::loader::{Loader, WM_LOADED};
 use crate::menu::{self, language};
+use crate::panel;
 use crate::reader::{Reader, Status};
 use crate::render::{Renderer, Scene};
 use crate::settings::Settings;
@@ -54,6 +57,7 @@ enum Listed {
 }
 
 struct App {
+    /// The canvas.
     hwnd: HWND,
     reader: Reader,
     listed_tx: Sender<(u64, Listed)>,
@@ -110,22 +114,27 @@ pub fn run() -> Result<i32> {
 
         let settings = Settings::load();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(window_proc),
+        let frame_class = WNDCLASSW {
+            lpfnWndProc: Some(frame_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: w!("SeaViewMain"),
             ..Default::default()
         };
-        if RegisterClassW(&class) == 0 {
+        let canvas_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(canvas_proc),
+            lpszClassName: w!("SeaViewCanvas"),
+            ..frame_class
+        };
+        if RegisterClassW(&frame_class) == 0 || RegisterClassW(&canvas_class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
-        let hwnd = CreateWindowExW(
+        let frame = CreateWindowExW(
             WS_EX_ACCEPTFILES,
-            class.lpszClassName,
+            frame_class.lpszClassName,
             w!("SeaView"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -135,9 +144,27 @@ pub fn run() -> Result<i32> {
             Some(instance),
             None,
         )?;
+        let hwnd = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            canvas_class.lpszClassName,
+            None,
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            0,
+            0,
+            Some(frame),
+            None,
+            Some(instance),
+            None,
+        )?;
+        // The viewer works without its bookshelf, so carry on if that fails.
+        if panel::create(frame, instance, language(&settings).text()).is_ok() {
+            panel::set_text(language(&settings).text());
+        }
 
         let (listed_tx, listed_rx) = channel();
-        let mut app = App {
+        APP.set(Some(App {
             hwnd,
             reader: Reader::new(Loader::new(hwnd), settings),
             listed_tx,
@@ -156,21 +183,28 @@ pub fn run() -> Result<i32> {
             slideshow: false,
             fullscreen: None,
             bench: report.map(Bench::new),
-        };
-        app.resize();
-        APP.set(Some(app));
-        if let Some(path) = path {
-            open(hwnd, &path);
+        }));
+        arrange_children(frame);
+        match path {
+            Some(path) => open(hwnd, &path, true),
+            None => panel::go_home(),
         }
-        let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+        let _ = ShowWindow(frame, SW_SHOWDEFAULT);
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == WM_KEYDOWN && panel::contains(message.hwnd) {
+                let key = VIRTUAL_KEY(message.wParam.0 as u16);
+                if panel::key(message.hwnd, key) || input::key_from_panel(hwnd, message.hwnd, key) {
+                    continue;
+                }
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         // Release COM objects before the thread's destructors run.
         APP.set(None);
+        panel::destroy();
         temp::wait_until_removed();
         Ok(message.wParam.0 as i32)
     }
@@ -184,6 +218,29 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 
 fn dpi_scale(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
+}
+
+/// The main window that holds the canvas.
+fn frame(hwnd: HWND) -> HWND {
+    unsafe { GetAncestor(hwnd, GA_ROOT) }
+}
+
+/// Puts the bookshelf and the canvas side by side in the frame.
+pub fn arrange_children(frame: HWND) {
+    let state =
+        with_app(|app| (app.hwnd, app.reader.settings.show_shelf && app.fullscreen.is_none()));
+    let Some((canvas, show_panel)) = state else { return };
+    let (width, height) = client_size(frame);
+    let (width, height) = (width as i32, height as i32);
+    let panel_width = if show_panel { panel::width(width) } else { 0 };
+    panel::place(panel_width, height);
+    unsafe {
+        let _ = MoveWindow(canvas, panel_width, 0, width - panel_width, height, true);
+        // A hidden bookshelf must not keep the keyboard.
+        if !show_panel {
+            let _ = SetFocus(Some(canvas));
+        }
+    }
 }
 
 fn redraw(hwnd: HWND) {
@@ -387,12 +444,21 @@ impl App {
     }
 }
 
-fn open(hwnd: HWND, path: &Path) {
+/// Opens something that was clicked in the bookshelf, which then keeps its place.
+pub fn open_from_shelf(path: &Path) {
+    if let Some(hwnd) = with_app(|app| app.hwnd) {
+        open(hwnd, path, false);
+        let _ = unsafe { SetFocus(Some(hwnd)) };
+    }
+}
+
+/// Opens a book or an image. With `follow`, the bookshelf goes to where it is.
+fn open(hwnd: HWND, path: &Path, follow: bool) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
-    with_app(|app| {
+    let opened = with_app(|app| {
         if is_archive(&path) && path.is_file() {
             open_archive(app, path);
-            return;
+            return (app.reader.book().location.clone(), app.reader.status != Status::No7z);
         }
         match Book::open_folder(&path) {
             Ok((book, start)) => app.reader.open(book, start, Status::NoImages),
@@ -402,7 +468,11 @@ fn open(hwnd: HWND, path: &Path) {
                 app.reader.open(book, 0, Status::OpenFailed);
             }
         }
+        (app.reader.book().location.clone(), app.reader.count() > 0)
     });
+    if let Some((location, is_read)) = opened {
+        panel::book_opened(&location, is_read, follow);
+    }
     page_changed(hwnd);
 }
 
@@ -431,8 +501,13 @@ fn open_archive(app: &mut App, path: PathBuf) {
 
 fn page_changed(hwnd: HWND) {
     if let Some(title) = with_app(|app| app.title()) {
-        let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+        let _ = unsafe { SetWindowTextW(frame(hwnd), &HSTRING::from(title)) };
     }
+    let file = with_app(|app| match &app.reader.book().pages.get(app.reader.current())?.source {
+        Source::File(path) => Some(path.clone()),
+        Source::Entry(..) => None,
+    });
+    panel::page_changed(file.flatten());
     redraw(hwnd);
 }
 
@@ -453,8 +528,9 @@ fn drag_slider(hwnd: HWND, x: f32) {
 
 fn open_neighbor(hwnd: HWND, forward: bool) {
     let location = with_app(|app| app.reader.book().location.clone()).unwrap_or_default();
-    if let Some(path) = neighbor(&location, forward) {
-        open(hwnd, &path);
+    let listed = panel::neighbor(&location, forward);
+    if let Some(path) = listed.unwrap_or_else(|| neighbor(&location, forward)) {
+        open(hwnd, &path, true);
     }
 }
 
@@ -474,7 +550,7 @@ fn change_settings(hwnd: HWND, f: impl FnOnce(&mut Settings)) {
 
 fn rebuild_menu(hwnd: HWND) {
     if let Some((settings, slideshow)) = with_app(|app| (app.reader.settings, app.slideshow)) {
-        menu::replace(hwnd, Some((&settings, slideshow)));
+        menu::replace(frame(hwnd), Some((&settings, slideshow)));
     }
 }
 
@@ -523,6 +599,7 @@ fn advance_slideshow(hwnd: HWND) {
     }
 }
 
+/// Takes the frame.
 fn enter_fullscreen(hwnd: HWND) {
     let mut placement =
         WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -544,6 +621,7 @@ fn enter_fullscreen(hwnd: HWND) {
     }
 }
 
+/// Takes the frame.
 fn leave_fullscreen(hwnd: HWND, placement: &WINDOWPLACEMENT) {
     with_app(|app| {
         app.fullscreen = None;
@@ -561,10 +639,11 @@ fn leave_fullscreen(hwnd: HWND, placement: &WINDOWPLACEMENT) {
 
 fn toggle_fullscreen(hwnd: HWND) {
     match with_app(|app| app.fullscreen) {
-        Some(Some(placement)) => leave_fullscreen(hwnd, &placement),
-        Some(None) => enter_fullscreen(hwnd),
+        Some(Some(placement)) => leave_fullscreen(frame(hwnd), &placement),
+        Some(None) => enter_fullscreen(frame(hwnd)),
         None => return,
     }
+    arrange_children(frame(hwnd));
     // The client size can stay the same, in which case no WM_SIZE has done this.
     with_app(App::resize);
     redraw(hwnd);
@@ -575,12 +654,12 @@ fn command(hwnd: HWND, id: u32) {
         menu::OPEN | menu::OPEN_FOLDER => {
             let lang = with_app(|app| language(&app.reader.settings)).unwrap_or(Lang::En);
             // An error here is almost always the user cancelling the dialog.
-            if let Ok(path) = pick(hwnd, lang, id == menu::OPEN_FOLDER) {
-                open(hwnd, &path);
+            if let Ok(path) = pick(frame(hwnd), lang, id == menu::OPEN_FOLDER) {
+                open(hwnd, &path, true);
             }
         }
         menu::EXIT => {
-            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { DestroyWindow(frame(hwnd)) };
         }
         menu::PREV => turn(hwnd, Reader::previous),
         menu::NEXT => turn(hwnd, Reader::next),
@@ -588,8 +667,15 @@ fn command(hwnd: HWND, id: u32) {
         menu::LAST => turn(hwnd, |reader| reader.go_to(usize::MAX)),
         menu::PREV_BOOK => open_neighbor(hwnd, false),
         menu::NEXT_BOOK => open_neighbor(hwnd, true),
-        menu::LANG_EN => change_settings(hwnd, |s| s.lang = Some(Lang::En)),
-        menu::LANG_JA => change_settings(hwnd, |s| s.lang = Some(Lang::Ja)),
+        menu::LANG_EN | menu::LANG_JA => {
+            let lang = if id == menu::LANG_JA { Lang::Ja } else { Lang::En };
+            change_settings(hwnd, |s| s.lang = Some(lang));
+            panel::set_text(lang.text());
+        }
+        menu::BOOKSHELF => {
+            change_settings(hwnd, |s| s.show_shelf = !s.show_shelf);
+            arrange_children(frame(hwnd));
+        }
         menu::FULLSCREEN => toggle_fullscreen(hwnd),
         menu::SLIDESHOW => toggle_slideshow(hwnd),
         menu::ZOOM_IN | menu::ZOOM_OUT => {
@@ -656,7 +742,35 @@ fn dropped_path(drop: HDROP) -> PathBuf {
     }
 }
 
-extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let canvas = with_app(|app| app.hwnd);
+    match (msg, canvas) {
+        // The children cover the whole client area.
+        (WM_ERASEBKGND, _) => return LRESULT(1),
+        // A minimized window has no size worth decoding for.
+        (WM_SIZE, _) if wparam.0 as u32 != SIZE_MINIMIZED => arrange_children(hwnd),
+        (WM_DPICHANGED, _) => {
+            let r = unsafe { *(lparam.0 as *const RECT) };
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            panel::update_scale();
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(hwnd, None, r.left, r.top, w, h, flags) };
+            arrange_children(hwnd);
+        }
+        (WM_SETFOCUS, Some(canvas)) => {
+            let _ = unsafe { SetFocus(Some(canvas)) };
+        }
+        (WM_COMMAND, Some(canvas)) => command(canvas, wparam.0 as u32 & 0xffff),
+        (WM_DROPFILES, Some(canvas)) => {
+            open(canvas, &dropped_path(HDROP(wparam.0 as *mut _)), true);
+        }
+        (WM_DESTROY, _) => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+extern "system" fn canvas_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -672,16 +786,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         // Direct2D covers the whole client area, so erasing it would only flicker.
         WM_ERASEBKGND => return LRESULT(1),
-        // A minimized window has no size worth decoding for.
-        WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => {
+        WM_SIZE => {
             with_app(App::resize);
-        }
-        WM_DPICHANGED => {
-            let r = unsafe { *(lparam.0 as *const RECT) };
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let _ = unsafe { SetWindowPos(hwnd, None, r.left, r.top, w, h, flags) };
-            redraw(hwnd);
         }
         WM_LOADED => {
             with_app(|app| app.reader.receive());
@@ -691,9 +797,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             with_app(App::receive_listing);
             page_changed(hwnd);
         }
-        WM_COMMAND => command(hwnd, wparam.0 as u32 & 0xffff),
         WM_KEYDOWN => input::key(hwnd, VIRTUAL_KEY(wparam.0 as u16)),
-        WM_DROPFILES => open(hwnd, &dropped_path(HDROP(wparam.0 as *mut _))),
+        WM_DROPFILES => open(hwnd, &dropped_path(HDROP(wparam.0 as *mut _)), true),
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => input::button_down(hwnd, lparam, msg == WM_LBUTTONDOWN),
         WM_MOUSEMOVE => input::mouse_moved(hwnd, wparam, lparam),
         WM_LBUTTONUP | WM_MBUTTONUP => input::button_up(hwnd, msg == WM_LBUTTONUP),
@@ -705,7 +810,6 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             if input::pointer(hwnd, msg, wparam, lparam) => {}
         WM_TIMER if wparam.0 == TIMER_HOLD => input::held(hwnd),
         WM_TIMER if wparam.0 == TIMER_SLIDESHOW => advance_slideshow(hwnd),
-        WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)

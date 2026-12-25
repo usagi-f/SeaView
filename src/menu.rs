@@ -18,6 +18,7 @@ pub const NEXT_BOOK: u32 = 205;
 pub const LANG_EN: u32 = 300;
 pub const LANG_JA: u32 = 301;
 pub const FULLSCREEN: u32 = 400;
+pub const BOOKSHELF: u32 = 407;
 pub const SLIDESHOW: u32 = 401;
 pub const ZOOM_IN: u32 = 402;
 pub const ZOOM_OUT: u32 = 403;
@@ -72,6 +73,7 @@ pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
     let items: Vec<_> = (INTERVAL..).zip(labels.iter().map(String::as_str)).collect();
     let interval = popup(&items)?;
     let view = popup(&[
+        (BOOKSHELF, t.bookshelf),
         (FULLSCREEN, t.fullscreen),
         (0, ""),
         (ZOOM_IN, t.zoom_in),
@@ -88,6 +90,9 @@ pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
             if seconds == settings.slideshow_seconds {
                 CheckMenuItem(interval, id, MF_CHECKED.0);
             }
+        }
+        if settings.show_shelf {
+            CheckMenuItem(view, BOOKSHELF, MF_CHECKED.0);
         }
         if slideshow {
             CheckMenuItem(view, SLIDESHOW, MF_CHECKED.0);
