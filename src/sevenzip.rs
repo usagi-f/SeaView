@@ -64,6 +64,8 @@ const PROP_PATH: u32 = 3;
 const PROP_IS_DIR: u32 = 6;
 const PROP_SOLID: u32 = 13;
 
+/// What `GetProcAddress` returns.
+type AnyFunction = unsafe extern "system" fn() -> isize;
 type CreateObject =
     unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
 
@@ -88,7 +90,7 @@ fn library() -> Option<CreateObject> {
                     let module: HMODULE =
                         LoadLibraryExW(&HSTRING::from(path.as_path()), None, flags).ok()?;
                     let function = GetProcAddress(module, s!("CreateObject"))?;
-                    Some(std::mem::transmute::<_, CreateObject>(function))
+                    Some(std::mem::transmute::<AnyFunction, CreateObject>(function))
                 }
             })
     })
