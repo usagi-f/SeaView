@@ -1,5 +1,6 @@
 //! Image decoding with the Windows Imaging Component, on a worker thread.
 
+use crate::layout::fit_size;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::{GENERIC_READ, HWND, LPARAM, WPARAM};
@@ -12,8 +13,10 @@ use windows::core::{HSTRING, Interface, Result, w};
 /// Posted to the window when a decoded page is ready to be received.
 pub const WM_DECODED: u32 = WM_APP + 1;
 
-/// Premultiplied 32-bit BGRA pixels.
+/// Premultiplied 32-bit BGRA pixels, scaled to the size at which they are shown.
 pub struct Pixels {
+    /// The upright size of the image itself.
+    pub full_size: (u32, u32),
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
@@ -22,7 +25,8 @@ pub struct Pixels {
 struct Request {
     id: u64,
     path: PathBuf,
-    max_side: u32,
+    /// The area that the image has to fit in.
+    area: (u32, u32),
 }
 
 pub struct Response {
@@ -53,7 +57,7 @@ impl Decoder {
                     request = newer;
                 }
                 let result = match &factory {
-                    Ok(factory) => decode(factory, &request.path, request.max_side),
+                    Ok(factory) => decode(factory, &request.path, request.area),
                     Err(error) => Err(error.clone()),
                 };
                 if response_tx
@@ -78,12 +82,12 @@ impl Decoder {
         }
     }
 
-    pub fn request(&mut self, path: &Path, max_side: u32) {
+    pub fn request(&mut self, path: &Path, area: (u32, u32)) {
         self.last_id += 1;
         let _ = self.requests.send(Request {
             id: self.last_id,
             path: path.into(),
-            max_side,
+            area,
         });
     }
 
@@ -101,8 +105,11 @@ impl Decoder {
     }
 }
 
-/// Decodes one image. Images with a side above `max_side` are scaled down to fit a GPU texture.
-pub fn decode(factory: &IWICImagingFactory, path: &Path, max_side: u32) -> Result<Pixels> {
+/// Decodes one image at the size at which it fits the area.
+///
+/// Asking for the final size up front is much faster than scaling later, because the JPEG
+/// decoder can skip most of its work, and it keeps memory use independent of the image size.
+pub fn decode(factory: &IWICImagingFactory, path: &Path, area: (u32, u32)) -> Result<Pixels> {
     unsafe {
         let decoder = factory.CreateDecoderFromFilename(
             &HSTRING::from(path),
@@ -112,17 +119,20 @@ pub fn decode(factory: &IWICImagingFactory, path: &Path, max_side: u32) -> Resul
         )?;
         let frame = best_frame(&decoder)?;
         let orientation = orientation(&frame);
+        // Turned by 90 or 270 degrees, so width and height swap places.
+        let sideways = orientation.0 & WICBitmapTransformRotate90.0 != 0;
+        let turn = |(w, h): (u32, u32)| if sideways { (h, w) } else { (w, h) };
 
-        let (mut width, mut height) = (0, 0);
-        frame.GetSize(&mut width, &mut height)?;
+        let mut stored = (0, 0);
+        frame.GetSize(&mut stored.0, &mut stored.1)?;
+        let full_size = turn(stored);
+        let (width, height) = fit_size(full_size, area);
+        let scaled = turn((width, height));
+
         let mut source: IWICBitmapSource = frame.cast()?;
-
-        let longest = width.max(height);
-        if longest > max_side {
-            let shrink = |v: u32| ((v as u64 * max_side as u64 / longest as u64) as u32).max(1);
-            (width, height) = (shrink(width), shrink(height));
+        if scaled != stored {
             let scaler = factory.CreateBitmapScaler()?;
-            scaler.Initialize(&source, width, height, WICBitmapInterpolationModeFant)?;
+            scaler.Initialize(&source, scaled.0, scaled.1, WICBitmapInterpolationModeFant)?;
             source = scaler.cast()?;
         }
 
@@ -142,7 +152,6 @@ pub fn decode(factory: &IWICImagingFactory, path: &Path, max_side: u32) -> Resul
             let cached = factory.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?;
             let rotator = factory.CreateBitmapFlipRotator()?;
             rotator.Initialize(&cached, orientation)?;
-            rotator.GetSize(&mut width, &mut height)?;
             source = rotator.cast()?;
         }
 
@@ -150,6 +159,7 @@ pub fn decode(factory: &IWICImagingFactory, path: &Path, max_side: u32) -> Resul
         let mut data = vec![0; stride * height as usize];
         source.CopyPixels(std::ptr::null(), stride as u32, &mut data)?;
         Ok(Pixels {
+            full_size,
             width,
             height,
             data,
@@ -204,7 +214,7 @@ unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOption
 mod tests {
     use super::*;
 
-    fn decode_fixture(name: &str, max_side: u32) -> Result<Pixels> {
+    fn decode_fixture(name: &str, area: (u32, u32)) -> Result<Pixels> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let factory: IWICImagingFactory =
@@ -212,7 +222,7 @@ mod tests {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests")
                 .join("fixtures");
-            decode(&factory, &dir.join(name), max_side)
+            decode(&factory, &dir.join(name), area)
         }
     }
 
@@ -237,7 +247,7 @@ mod tests {
             "basic.jpg",
             "exif6.jpg",
         ] {
-            let p = decode_fixture(name, 16384).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let p = decode_fixture(name, (800, 600)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!((p.width, p.height), (40, 20), "{name}");
             assert_pixel(&p, 5, 10, RED, name);
             assert_pixel(&p, 35, 10, BLUE, name);
@@ -246,28 +256,31 @@ mod tests {
 
     #[test]
     fn takes_the_largest_icon() {
-        let p = decode_fixture("sizes.ico", 16384).unwrap();
+        let p = decode_fixture("sizes.ico", (800, 600)).unwrap();
         assert_eq!((p.width, p.height), (48, 48));
         assert_pixel(&p, 24, 24, RED, "sizes.ico");
     }
 
     #[test]
     fn premultiplies_alpha() {
-        let p = decode_fixture("alpha.png", 16384).unwrap();
+        let p = decode_fixture("alpha.png", (800, 600)).unwrap();
         assert_pixel(&p, 1, 1, [0, 0, 128, 128], "alpha.png");
     }
 
     #[test]
-    fn scales_down_to_the_size_limit() {
-        let p = decode_fixture("basic.png", 10).unwrap();
-        assert_eq!((p.width, p.height), (10, 5));
-        let p = decode_fixture("exif6.jpg", 10).unwrap();
-        assert_eq!((p.width, p.height), (10, 5));
+    fn scales_down_to_the_area() {
+        for name in ["basic.png", "exif6.jpg"] {
+            let p = decode_fixture(name, (10, 100)).unwrap();
+            assert_eq!((p.width, p.height), (10, 5), "{name}");
+            assert_eq!(p.full_size, (40, 20), "{name}");
+            assert_pixel(&p, 1, 2, RED, name);
+            assert_pixel(&p, 8, 2, BLUE, name);
+        }
     }
 
     #[test]
     fn reports_broken_files() {
-        assert!(decode_fixture("broken.png", 16384).is_err());
-        assert!(decode_fixture("missing.png", 16384).is_err());
+        assert!(decode_fixture("broken.png", (800, 600)).is_err());
+        assert!(decode_fixture("missing.png", (800, 600)).is_err());
     }
 }

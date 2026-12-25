@@ -14,12 +14,18 @@ impl Rect {
     }
 }
 
-/// Fits an image inside the area, centered, without enlarging it.
-/// The origin is snapped to whole pixels so that unscaled images stay sharp.
+/// The size at which an image fits inside an area, without enlarging it.
+pub fn fit_size(image: (u32, u32), area: (u32, u32)) -> (u32, u32) {
+    let (iw, ih) = (image.0.max(1) as f64, image.1.max(1) as f64);
+    let scale = (area.0 as f64 / iw).min(area.1 as f64 / ih).min(1.0);
+    let side = |v: f64| ((v * scale).round() as u32).max(1);
+    (side(iw), side(ih))
+}
+
+/// Places an image in the middle of the area, on whole pixels so that it stays sharp.
 pub fn fit(image: (u32, u32), area: Rect) -> Rect {
-    let (iw, ih) = (image.0.max(1) as f32, image.1.max(1) as f32);
-    let scale = (area.w / iw).min(area.h / ih).clamp(0.0, 1.0);
-    let (w, h) = (iw * scale, ih * scale);
+    let (w, h) = fit_size(image, (area.w as u32, area.h as u32));
+    let (w, h) = (w as f32, h as f32);
     Rect {
         x: (area.x + (area.w - w) / 2.0).floor(),
         y: (area.y + (area.h - h) / 2.0).floor(),

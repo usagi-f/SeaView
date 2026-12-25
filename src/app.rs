@@ -4,7 +4,7 @@ use crate::bench::Bench;
 use crate::decode::{Decoder, Pixels, WM_DECODED};
 use crate::folder::Book;
 use crate::i18n::Lang;
-use crate::layout::Layout;
+use crate::layout::{Layout, fit_size};
 use crate::render::{Renderer, Scene};
 use crate::settings;
 use std::cell::RefCell;
@@ -207,12 +207,30 @@ fn redraw(hwnd: HWND) {
 }
 
 impl App {
+    fn image_area(&self) -> (u32, u32) {
+        let area = layout(self.hwnd).image;
+        (area.w as u32, area.h as u32)
+    }
+
+    /// Decodes the page again if it was scaled for another window size.
+    /// Until that is done, the old pixels are stretched to the new size.
+    fn rescale(&mut self) {
+        let area = self.image_area();
+        let stale = match &self.page {
+            Page::Shown(p) => fit_size(p.full_size, area) != (p.width, p.height),
+            Page::Loading => true,
+            _ => false,
+        };
+        if stale && let Some(path) = self.book.current() {
+            self.decoder.request(path, area);
+        }
+    }
+
     fn load_current(&mut self) {
-        // The size limit is unknown until the first frame; every Direct3D 11 GPU allows 16384.
-        let max_side = self.renderer.max_side().unwrap_or(16384);
+        let area = self.image_area();
         match self.book.current() {
             Some(path) => {
-                self.decoder.request(path, max_side);
+                self.decoder.request(path, area);
                 if let Some(bench) = &mut self.bench {
                     bench.page_requested();
                 }
@@ -447,7 +465,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_ERASEBKGND => return LRESULT(1),
         WM_SIZE => {
             let (width, height) = client_size(hwnd);
-            with_app(|app| app.renderer.resize(width, height));
+            // A minimized window has no size worth decoding for.
+            if wparam.0 as u32 != SIZE_MINIMIZED {
+                with_app(|app| {
+                    app.renderer.resize(width, height);
+                    app.rescale();
+                });
+            }
         }
         WM_DPICHANGED => {
             let r = unsafe { *(lparam.0 as *const RECT) };
@@ -462,6 +486,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     return false;
                 };
                 app.set_page(result.map_or(Page::Broken, Page::Shown));
+                // The window may have been resized while this page was decoded.
+                app.rescale();
                 app.bench_pending = app.bench.is_some();
                 true
             });
