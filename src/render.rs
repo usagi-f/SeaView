@@ -229,19 +229,21 @@ impl Renderer {
         {
             return Ok((text.clone(), icons.clone()));
         }
-        let create = |font: PCWSTR, size: f32| unsafe {
-            let format = self.dwrite.CreateTextFormat(
-                font,
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size * scale,
-                w!("ja-JP"),
-            )?;
-            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            Ok(format)
+        let create = |font: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
+            unsafe {
+                let format = self.dwrite.CreateTextFormat(
+                    font,
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size * scale,
+                    w!("ja-JP"),
+                )?;
+                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                Ok(format)
+            }
         };
         let text = create(w!("Yu Gothic UI"), 14.0)?;
         let icons = create(w!("Segoe MDL2 Assets"), 16.0)?;
