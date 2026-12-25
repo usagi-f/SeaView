@@ -22,8 +22,10 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 
 ## Features
 
-- Images: bmp, jpg, gif, tiff, png, ico
+- Images: bmp, jpg, gif, tiff, png, ico, svg
 - Archives: zip, rar, 7z, lzh, cbz, cbr, cb7, including archives inside archives
+- PDF files, also inside archives
+- Videos: mp4, mov, wmv, avi, mkv, webm and others, as far as Windows has the codecs
 - Two-page spreads, with wide pages on their own, from right to left or from left to right
 - A bookshelf panel with a folder tree and the content of the selected folder: sorting by name or
   date, search, quick access, a home folder, back and forward, and check marks on books that have
@@ -38,7 +40,7 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 - EXIF orientation
 
 Not supported yet: animated GIFs and multi-page TIFFs (only the first frame is shown), archives
-with a password, and archives split into volumes.
+or PDFs with a password, and archives split into volumes.
 
 ## Controls
 
@@ -64,6 +66,15 @@ The defaults follow NeeView.
 
 Left and Right swap when the reading direction is set to left to right. In fullscreen, move the
 mouse to the bottom of the screen to see the slider, or tap the middle of the screen.
+
+For videos, some of the controls differ:
+
+| Action | Input |
+| --- | --- |
+| Pause / go on | Left click, tap, Space |
+| Back / forward by 5 seconds | Left / Right |
+| Volume | Wheel |
+| Go to a time | Drag the slider at the bottom |
 
 On a touch screen, tap the left or right third or swipe to turn pages, pinch to zoom, turn two
 fingers to rotate, and hold a finger for the loupe.
@@ -92,7 +103,7 @@ when the book is closed.
 1. ~~Basic viewer and speed check~~
 2. ~~Archives, two-page spreads, fullscreen, decoding ahead~~
 3. ~~Bookshelf, drag to move, rotate and zoom, loupe, touch, slideshow~~
-4. SVG, PDF, video, packaging
+4. ~~SVG, PDF, video, packaging~~
 
 ## Building
 
@@ -101,6 +112,9 @@ Install [Rust](https://rustup.rs/) and the Visual Studio C++ build tools, then r
 ```
 cargo build --release
 ```
+
+To publish a release, set the version in `Cargo.toml` and push a tag such as `v1.0.0`. The CI
+workflow then builds a ZIP file and attaches it to the release.
 
 `cargo test` runs the tests. The tests for image decoding run on Windows only.
 
@@ -117,5 +131,6 @@ times and memory use to `report.txt`.
 
 ## License
 
-SeaView is available under the [MIT License](LICENSE). 7z.dll is a separate work under the GNU LGPL
+SeaView is available under the [MIT License](LICENSE). The licenses of the libraries that are built
+into it are in `Third-Party-Licenses.txt`, which comes with the builds. 7z.dll is a separate work under the GNU LGPL
 and the unRAR license restriction.

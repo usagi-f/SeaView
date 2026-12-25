@@ -234,7 +234,9 @@ mod tests {
         assert_pixel(&svg, 10, 100, RED, "basic.svg");
         assert_pixel(&svg, 390, 100, BLUE, "basic.svg");
 
-        let pages = crate::pdf::list(&fixture("book.pdf"), None, "").unwrap();
+        // The app lists a PDF on a thread that ends before the pages are decoded.
+        let list = || crate::pdf::list(&fixture("book.pdf"), None, "").unwrap();
+        let pages = std::thread::spawn(list).join().unwrap();
         assert_eq!(pages.len(), 3);
         let fit = Fit { area: (400, 300), two_pages: false, enlarge: false };
         for detail in [1, 4] {
