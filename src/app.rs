@@ -189,6 +189,9 @@ pub fn run() -> Result<i32> {
             fullscreen: None,
             bench: report.map(Bench::new),
         }));
+        if settings.fullscreen {
+            enter_fullscreen(frame);
+        }
         arrange_children(frame);
         if let Some(path) = &path {
             open(hwnd, path, true);
@@ -205,7 +208,7 @@ pub fn run() -> Result<i32> {
                 panel::restore();
             }
         }
-        let _ = ShowWindow(frame, SW_SHOWDEFAULT);
+        let _ = ShowWindow(frame, if settings.fullscreen { SW_SHOW } else { SW_SHOWDEFAULT });
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -741,6 +744,10 @@ fn enter_fullscreen(hwnd: HWND) {
         {
             return;
         }
+        if placement.showCmd == SW_HIDE.0 as u32 {
+            // At the start of the program, when the window has not been shown yet.
+            placement.showCmd = SW_SHOWNORMAL.0 as u32;
+        }
         with_app(|app| app.fullscreen = Some(placement));
         menu::replace(hwnd, None);
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -776,6 +783,10 @@ fn toggle_fullscreen(hwnd: HWND) {
     arrange_children(frame(hwnd));
     // The client size can stay the same, in which case no WM_SIZE has done this.
     with_app(App::resize);
+    with_app(|app| {
+        app.reader.settings.fullscreen = app.fullscreen.is_some();
+        app.reader.settings.save();
+    });
     redraw(hwnd);
 }
 
