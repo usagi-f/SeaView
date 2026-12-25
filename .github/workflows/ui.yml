@@ -1,0 +1,16 @@
+name: UI debug
+on:
+  push:
+    branches: [enlarge]
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --locked
+      - shell: pwsh
+        run: ./enlarge-debug.ps1
