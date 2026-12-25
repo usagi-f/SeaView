@@ -2,7 +2,7 @@ name: Compare with NeeView
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, measure-fixes]
     paths: [scripts/compare.ps1, .github/workflows/compare.yml]
 permissions:
   contents: read
@@ -29,7 +29,18 @@ jobs:
         shell: pwsh
         run: |
           $neeview = Get-ChildItem neeview -Recurse -Filter NeeView.exe | Select-Object -First 1
-          ./scripts/compare.ps1 -Viewers target/release/seaview.exe, $neeview.FullName -ScreenshotDir shots
+          ./scripts/compare.ps1 -Viewers target/release/seaview.exe, $neeview.FullName -ScreenshotDir shots -Launches 1 -Pages 4
+      - name: Print screenshots (debug)
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem shots/*.png) {
+            $b = [Drawing.Bitmap]::new($f.FullName)
+            $t = [Drawing.Bitmap]::new($b, 640, [int](640 * $b.Height / $b.Width))
+            $m = [IO.MemoryStream]::new(); $t.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+            "IMG $($f.BaseName) $([Convert]::ToBase64String($m.ToArray()))"
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

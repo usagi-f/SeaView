@@ -122,7 +122,7 @@ $first = Join-Path $folder '00.jpg'
 function Start-Viewer($exe) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process $exe -ArgumentList "`"$first`"" -PassThru
-    $time = [Probe]::WaitColor($process.Id, $colors[0].Value, $watch, 60000)
+    $time = [Probe]::WaitColor($process.Id, $colors[0].Value, $watch, 20000)
     [pscustomobject]@{ Process = $process; Time = $time }
 }
 
