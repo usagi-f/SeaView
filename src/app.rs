@@ -189,8 +189,9 @@ pub fn run() -> Result<i32> {
             fullscreen: None,
             bench: report.map(Bench::new),
         }));
-        if settings.fullscreen {
-            enter_fullscreen(frame);
+        if settings.maximized {
+            // This comes first, so that the first page is decoded at its final size.
+            let _ = ShowWindow(frame, SW_SHOWMAXIMIZED);
         }
         arrange_children(frame);
         if let Some(path) = &path {
@@ -208,7 +209,9 @@ pub fn run() -> Result<i32> {
                 panel::restore();
             }
         }
-        let _ = ShowWindow(frame, if settings.fullscreen { SW_SHOW } else { SW_SHOWDEFAULT });
+        if !settings.maximized {
+            let _ = ShowWindow(frame, SW_SHOWDEFAULT);
+        }
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -732,6 +735,26 @@ fn advance_slideshow(hwnd: HWND) {
     }
 }
 
+/// Remembers whether the frame is maximized, for the next start.
+fn save_maximized(frame: HWND) {
+    let mut placement =
+        WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    if unsafe { GetWindowPlacement(frame, &mut placement) }.is_err() {
+        return;
+    }
+    with_app(|app| {
+        // In fullscreen, what counts is the window that it would go back to.
+        let placement = app.fullscreen.unwrap_or(placement);
+        let is_minimized = placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
+        let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+            || (is_minimized && placement.flags.contains(WPF_RESTORETOMAXIMIZED));
+        if app.reader.settings.maximized != maximized {
+            app.reader.settings.maximized = maximized;
+            app.reader.settings.save();
+        }
+    });
+}
+
 /// Takes the frame.
 fn enter_fullscreen(hwnd: HWND) {
     let mut placement =
@@ -743,10 +766,6 @@ fn enter_fullscreen(hwnd: HWND) {
             || !GetMonitorInfoW(handle, &mut monitor).as_bool()
         {
             return;
-        }
-        if placement.showCmd == SW_HIDE.0 as u32 {
-            // At the start of the program, when the window has not been shown yet.
-            placement.showCmd = SW_SHOWNORMAL.0 as u32;
         }
         with_app(|app| app.fullscreen = Some(placement));
         menu::replace(hwnd, None);
@@ -783,10 +802,6 @@ fn toggle_fullscreen(hwnd: HWND) {
     arrange_children(frame(hwnd));
     // The client size can stay the same, in which case no WM_SIZE has done this.
     with_app(App::resize);
-    with_app(|app| {
-        app.reader.settings.fullscreen = app.fullscreen.is_some();
-        app.reader.settings.save();
-    });
     redraw(hwnd);
 }
 
@@ -906,7 +921,12 @@ extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         (WM_DROPFILES, Some(canvas)) => {
             open(canvas, &dropped_path(HDROP(wparam.0 as *mut _)), true);
         }
-        (WM_DESTROY, _) => unsafe { PostQuitMessage(0) },
+        // Windows ends the program after this message, without closing the window first.
+        (WM_ENDSESSION, _) if wparam.0 != 0 => save_maximized(hwnd),
+        (WM_DESTROY, _) => {
+            save_maximized(hwnd);
+            unsafe { PostQuitMessage(0) };
+        }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)

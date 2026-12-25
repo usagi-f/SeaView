@@ -34,7 +34,8 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
   the View menu
 - Moving, zooming and rotating pages, and a loupe
 - Touch gestures
-- Fullscreen and slideshow. If SeaView is closed in fullscreen, it also starts in fullscreen
+- Fullscreen and slideshow
+- Starts maximized if it was maximized when it was closed
 - Decoding ahead, so that the next pages appear at once
 - Opening files, folders and archives from the menu, by drag and drop, or from the command line
 - EXIF orientation
