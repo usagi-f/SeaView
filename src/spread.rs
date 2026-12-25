@@ -48,6 +48,16 @@ pub fn resolve(
     Ok(first..second + 1)
 }
 
+/// The first page to show after moving by a single page, unless the book ends there.
+pub fn shifted(anchor: Anchor, count: usize, two_pages: bool, forward: bool) -> Option<usize> {
+    let start = match anchor {
+        Anchor::StartingAt(i) => i,
+        // While the pages are still loading, assume that they are a full spread.
+        Anchor::EndingAt(i) => i.saturating_sub(usize::from(two_pages)),
+    };
+    if forward { Some(start + 1).filter(|i| *i < count) } else { start.checked_sub(1) }
+}
+
 /// Pages worth decoding, most urgent first: the current ones, two spreads ahead, one behind.
 pub fn wanted(anchor: Anchor, count: usize, two_pages: bool) -> Vec<usize> {
     let step = if two_pages { 2 } else { 1 };
@@ -116,6 +126,17 @@ mod tests {
         assert_eq!(resolve(StartingAt(9), 10, TWO, wide), Ok(9..10));
         assert_eq!(resolve(EndingAt(0), 10, TWO, wide), Ok(0..1));
         assert_eq!(resolve(StartingAt(0), 0, TWO, wide), Ok(0..0));
+    }
+
+    #[test]
+    fn shifts_by_one_page() {
+        assert_eq!(shifted(StartingAt(4), 10, true, true), Some(5));
+        assert_eq!(shifted(StartingAt(4), 10, true, false), Some(3));
+        assert_eq!(shifted(EndingAt(5), 10, true, true), Some(5));
+        assert_eq!(shifted(EndingAt(5), 10, false, false), Some(4));
+        assert_eq!(shifted(StartingAt(9), 10, true, true), None);
+        assert_eq!(shifted(StartingAt(0), 10, true, false), None);
+        assert_eq!(shifted(StartingAt(0), 0, true, true), None);
     }
 
     #[test]

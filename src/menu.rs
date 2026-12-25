@@ -15,6 +15,8 @@ pub const FIRST: u32 = 202;
 pub const LAST: u32 = 203;
 pub const PREV_BOOK: u32 = 204;
 pub const NEXT_BOOK: u32 = 205;
+pub const PREV_ONE: u32 = 206;
+pub const NEXT_ONE: u32 = 207;
 pub const LANG_EN: u32 = 300;
 pub const LANG_JA: u32 = 301;
 pub const FULLSCREEN: u32 = 400;
@@ -106,6 +108,8 @@ pub fn build(settings: &Settings, slideshow: bool) -> Result<HMENU> {
     let jump = popup(&[
         (PREV, &format!("{}\t{prev}", t.prev)),
         (NEXT, &format!("{}\t{next}", t.next)),
+        (PREV_ONE, &format!("{}\tShift+{prev}", t.prev_one)),
+        (NEXT_ONE, &format!("{}\tShift+{next}", t.next_one)),
         (0, ""),
         (FIRST, &format!("{}\tCtrl+{prev}", t.first)),
         (LAST, &format!("{}\tCtrl+{next}", t.last)),

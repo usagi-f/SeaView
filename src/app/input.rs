@@ -381,7 +381,7 @@ pub fn key_from_panel(hwnd: HWND, control: HWND, pressed: VIRTUAL_KEY) -> bool {
 /// The default keys follow NeeView where it has any.
 pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-    let ctrl = down(VK_CONTROL);
+    let (ctrl, shift) = (down(VK_CONTROL), down(VK_SHIFT));
     let state = with_app(|app| {
         (app.reader.settings.right_to_left, app.fullscreen.is_some(), app.slideshow)
     });
@@ -397,8 +397,10 @@ pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
     }
     let id = match key {
         VK_LEFT | VK_RIGHT => match ((key == VK_LEFT) == right_to_left, ctrl) {
+            (true, false) if shift => menu::NEXT_ONE,
             (true, false) => menu::NEXT,
             (true, true) => menu::LAST,
+            (false, false) if shift => menu::PREV_ONE,
             (false, false) => menu::PREV,
             (false, true) => menu::FIRST,
         },
@@ -409,7 +411,7 @@ pub fn key(hwnd: HWND, key: VIRTUAL_KEY) {
         VK_F11 => menu::FULLSCREEN,
         VK_ESCAPE if slideshow => menu::SLIDESHOW,
         VK_ESCAPE if fullscreen => menu::FULLSCREEN,
-        VK_O if ctrl && down(VK_SHIFT) => menu::OPEN_FOLDER,
+        VK_O if ctrl && shift => menu::OPEN_FOLDER,
         _ if !ctrl => return,
         VK_O => menu::OPEN,
         VK_1 => menu::ONE_PAGE,

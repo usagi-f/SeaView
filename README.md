@@ -51,6 +51,7 @@ The defaults follow NeeView.
 | --- | --- |
 | Next page | Left, left click, wheel down |
 | Previous page | Right, right click, wheel up |
+| Forward / back by one page, to change which pages form a spread | Shift+Left / Shift+Right |
 | First / last page | Ctrl+Right / Ctrl+Left |
 | Previous / next folder or archive | Up / Down |
 | Go to a page | Drag the slider at the bottom |

@@ -821,6 +821,8 @@ fn command(hwnd: HWND, id: u32) {
         }
         menu::PREV => turn(hwnd, Reader::previous),
         menu::NEXT => turn(hwnd, Reader::next),
+        menu::PREV_ONE => turn(hwnd, |reader| reader.shift(false)),
+        menu::NEXT_ONE => turn(hwnd, |reader| reader.shift(true)),
         menu::FIRST => turn(hwnd, |reader| reader.go_to(0)),
         menu::LAST => turn(hwnd, |reader| reader.go_to(usize::MAX)),
         menu::PREV_BOOK => open_neighbor(hwnd, false),
