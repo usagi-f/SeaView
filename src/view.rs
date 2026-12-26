@@ -6,6 +6,8 @@ pub type Point = (f32, f32);
 
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 40.0;
+/// Content may be this much larger than the area, in pixels, and still count as fitting.
+const ROUNDING: f32 = 1.0;
 
 /// Maps a point `p` of the untouched layout to `center + offset + zoom * rotate(p - center)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,21 +100,27 @@ impl View {
         self.zoom = fit.min(max_zoom.max(1.0)).clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
-    /// Keeps content that fits inside the area, and lets larger content cover it.
+    /// Keeps content that fits into the area in its middle, and lets larger content cover it.
+    /// Width and height are looked at separately.
     pub fn clamp(&mut self, content: Rect, area: Rect) {
         let b = self.bounds(content, area);
-        let shift = |start: f32, size: f32, area_start: f32, area_size: f32| {
-            let (first, last) = (area_start - start, area_start + area_size - start - size);
-            0f32.clamp(first.min(last), first.max(last))
+        // The middle of the content instead of the area, because it is rounded to whole pixels.
+        let middle = center(content);
+        let shift = |start: f32, size: f32, middle: f32, area_start: f32, area_size: f32| {
+            if size <= area_size + ROUNDING {
+                return middle - (start + size / 2.0);
+            }
+            0f32.clamp(area_start + area_size - start - size, area_start - start)
         };
-        self.pan((shift(b.x, b.w, area.x, area.w), shift(b.y, b.h, area.y, area.h)));
+        let x = shift(b.x, b.w, middle.0, area.x, area.w);
+        let y = shift(b.y, b.h, middle.1, area.y, area.h);
+        self.pan((x, y));
     }
 
     /// Whether some of the content is outside of the area.
     pub fn overflows(&self, content: Rect, area: Rect) -> bool {
         let b = self.bounds(content, area);
-        // Rounding must not count as overflowing.
-        b.w > area.w + 1.0 || b.h > area.h + 1.0
+        b.w > area.w + ROUNDING || b.h > area.h + ROUNDING
     }
 }
 
@@ -189,8 +197,13 @@ mod tests {
         let mut view = View::default();
         view.pan((5000.0, 5000.0));
         view.clamp(PAGE, AREA);
-        // It can move sideways inside the window, but not out of it.
-        assert_near(view.offset, (200.0, 0.0));
+        assert_near(view.offset, (0.0, 0.0));
+
+        // Too high now, but still narrower than the window: it only moves up and down.
+        view.zoom_at((400.0, 300.0), 1.5, AREA);
+        view.pan((50.0, 50.0));
+        view.clamp(PAGE, AREA);
+        assert_near(view.offset, (0.0, 50.0));
 
         let mut view = View::default();
         view.zoom_at((400.0, 300.0), 4.0, AREA);

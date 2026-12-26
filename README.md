@@ -57,7 +57,7 @@ The defaults follow NeeView.
 | Previous / next folder or archive | Up / Down |
 | Go to a page | Drag the slider at the bottom |
 | One page / two pages | Ctrl+1 / Ctrl+2 |
-| Move the page | Left or middle drag |
+| Move a page that is larger than the window | Left or middle drag |
 | Zoom | Ctrl+wheel, right button+wheel, Ctrl+drag, Ctrl++ / Ctrl+- |
 | Rotate | Shift+drag, Ctrl+L / Ctrl+R |
 | Reset zoom and rotation | Ctrl+0 |
