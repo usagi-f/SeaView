@@ -51,6 +51,8 @@ const SPLITTER: i32 = 5;
 const ROW: i32 = 24;
 const DEFAULT_WIDTH: i32 = 360;
 const DEFAULT_TREE_WIDTH: i32 = 140;
+/// Lines up the icons in the tree, which has a small margin of its own, with the search box.
+const TREE_MARGIN: i32 = 3;
 const MIN_WIDTH: i32 = 200;
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
@@ -952,7 +954,7 @@ fn arrange() {
     // The list would paint itself for every change here instead of once at the end.
     send(h.list, WM_SETREDRAW, 0, 0);
     for (control, x, y, width, height) in [
-        (h.tree, 0, s(HEADER), tree, rows),
+        (h.tree, s(TREE_MARGIN), s(HEADER), tree - s(TREE_MARGIN), rows),
         (h.list, list_x, s(HEADER), list_width, rows),
         (h.search, search_x, search_y, width - search_x * 2, s(18)),
     ] {
@@ -1076,8 +1078,10 @@ fn on_paint(hwnd: HWND) {
         SelectObject(memory, old);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(memory);
-        // Only the splitters are left, since the controls are cut out.
-        fill(dc, RECT { left: 0, top: header, right: width, bottom: height }, LINE);
+        // Only the splitters and the margin are left, since the controls are cut out.
+        let margin = scale(hwnd, TREE_MARGIN);
+        fill(dc, RECT { left: 0, top: header, right: margin, bottom: height }, BACKGROUND);
+        fill(dc, RECT { left: margin, top: header, right: width, bottom: height }, LINE);
         let _ = EndPaint(hwnd, &ps);
     }
 }
