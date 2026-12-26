@@ -19,7 +19,7 @@ jobs:
           cargo build --release
           cargo build --release --manifest-path base/Cargo.toml
       - shell: pwsh
-        env: { PX: "378", TX: "159" }
+        env: { PX: "365", TX: "150" }
         run: |
           ./perf.ps1 (Resolve-Path base/target/release/seaview.exe).Path old
           ./perf.ps1 (Resolve-Path target/release/seaview.exe).Path new
