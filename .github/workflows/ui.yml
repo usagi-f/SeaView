@@ -10,11 +10,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with: { ref: main, path: base }
       - run: rustup update stable && rustup default stable
       - run: |
           cargo build --release
-          cargo build --release --manifest-path base/Cargo.toml
       - shell: pwsh
         run: ./check.ps1
