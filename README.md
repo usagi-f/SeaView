@@ -4,6 +4,8 @@ A lightweight, fast image viewer for Windows 10 (64-bit) and later. Its user int
 on [NeeView](https://neelabo.github.io/NeeView/en-us/), with a smaller set of features. The app is
 available in English and Japanese.
 
+![SeaView with the bookshelf on the left and a photo on the right](docs/screenshots/bookshelf.png)
+
 ## Download
 
 Get the ZIP file from the [latest release](https://github.com/usagi-f/SeaView/releases/latest),
@@ -27,6 +29,14 @@ size. NeeView has many more features, and results on a PC with a GPU will differ
 [Measuring speed](#measuring-speed) to repeat the comparison.
 
 ## Features
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/image.png" width="200" alt="A photo that fills the window, with the bookshelf hidden"><br>Only the image</td>
+    <td align="center"><img src="docs/screenshots/menu.png" width="260" alt="The open View menu in dark colors"><br>Dark menus</td>
+    <td align="center"><img src="docs/screenshots/video.png" width="260" alt="A video that is playing next to a list of PDF, SVG and archive files"><br>Video playback</td>
+  </tr>
+</table>
 
 - Images: bmp, jpg, gif, tiff, png, ico, svg
 - Archives: zip, rar, 7z, lzh, cbz, cbr, cb7, including archives inside archives
