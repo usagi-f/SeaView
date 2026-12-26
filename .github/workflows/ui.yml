@@ -14,12 +14,7 @@ jobs:
         with: { ref: main, path: base }
       - run: rustup update stable && rustup default stable
       - run: |
-          python instrument.py .
-          python instrument.py base
           cargo build --release
           cargo build --release --manifest-path base/Cargo.toml
       - shell: pwsh
-        env: { PX: "365", TX: "150" }
-        run: |
-          ./perf.ps1 (Resolve-Path base/target/release/seaview.exe).Path old
-          ./perf.ps1 (Resolve-Path target/release/seaview.exe).Path new
+        run: ./check.ps1
