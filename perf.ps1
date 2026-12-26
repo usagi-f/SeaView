@@ -1,5 +1,7 @@
 param($Exe, $Label)
 . ./ui-lib.ps1
+if (!('V' -as [type])) { Add-Type 'using System; using System.Diagnostics; using System.Runtime.InteropServices; public static class V { [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+ public static void Sweep(int x, int y, int amp) { var w=Stopwatch.StartNew(); double next=0; while (w.ElapsedMilliseconds<3000) { double t=w.Elapsed.TotalMilliseconds; if (t>=next) { SetCursorPos(x+(int)(amp*Math.Sin(t/250)), y); next=t+1; } } } }' }
 $W=1600; $S=0.5
 $Z=[UIntPtr]::Zero
 Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue | Out-Null
@@ -19,7 +21,7 @@ function Phase($n) { "$([Environment]::TickCount64) $n" >> $phases }
 function MoveTo($x,$y) { [void][U]::SetCursorPos($x,$y) }
 function Down { [U]::mouse_event(2,0,0,0,$Z) }
 function Up { [U]::mouse_event(4,0,0,0,$Z) }
-function Sweep($from,$y,$amp) { MoveTo $from $y; Start-Sleep -Milliseconds 200; Down; $w=[Diagnostics.Stopwatch]::StartNew(); while ($w.ElapsedMilliseconds -lt 3000) { MoveTo (([int]($from+$amp*[Math]::Sin($w.ElapsedMilliseconds/250)))) $y; [Threading.Thread]::Sleep(1) }; MoveTo $from $y; Start-Sleep -Milliseconds 100; Up; Start-Sleep 1 }
+function Sweep($from,$y,$amp) { MoveTo $from $y; Start-Sleep -Milliseconds 200; Down; [V]::Sweep($from,$y,$amp); MoveTo $from $y; Start-Sleep -Milliseconds 100; Up; Start-Sleep 1 }
 $p = Start-Process $Exe "$root\images\p5.jpg" -PassThru; Start-Sleep 4; $p.Refresh(); $h=$p.MainWindowHandle
 [void][U]::MoveWindow($h,0,0,1600,1000,$true); [void][U]::SetForegroundWindow($h); Start-Sleep 2
 MoveTo 260 178; Down; Up; Start-Sleep -Milliseconds 100; Down; Up; Start-Sleep 2; Shot "$Label-1"
@@ -32,10 +34,12 @@ Phase list-wheel; 1..60 | % { [U]::mouse_event(0x800,0,0,$(if ($_ -le 40) {-120}
 Phase -; Shot "$Label-4"
 Phase click-images; foreach ($y in 300,325,350,375,400,425,450,475) { MoveTo 260 $y; Down; Up; Start-Sleep -Milliseconds 700 }
 Phase -; Shot "$Label-5"
-[void]$p.CloseMainWindow(); [void]$p.WaitForExit(8000); "TITLE exit $($p.HasExited) $($p.ExitCode)"
+MoveTo 900 500; Start-Sleep -Milliseconds 200; Shot "$Label-5a"; Down; 1..10 | % { MoveTo (900+$_*20) (500+$_*10); Start-Sleep -Milliseconds 15 }; Shot "$Label-5b"; Up; Start-Sleep 1
+MoveTo 365 600; Down; 1..10 | % { MoveTo (365+$_*20) 600; Start-Sleep -Milliseconds 15 }; Shot "$Label-5c"; Up; Start-Sleep 1; Shot "$Label-5d"
+[void]$p.CloseMainWindow(); [void]$p.WaitForExit(8000); "TITLE exit $($p.HasExited) $($p.ExitCode)"; "TITLE $(Get-Content "$env:APPDATA/SeaView/bookshelf.ini" | Select-String width)"
 "RES #### $Label images"; python analyze.py $env:SEAVIEW_TRACE $phases
 Remove-Item $phases; $env:SEAVIEW_TRACE="$env:TEMP\$Label.trace2"
-$p = Start-Process $Exe "$root\books\book 3.zip" -PassThru; Start-Sleep 4; $p.Refresh(); $h=$p.MainWindowHandle
+$p = Start-Process $Exe '"C:\perf\books\book 3.zip"' -PassThru; Start-Sleep 4; $p.Refresh(); $h=$p.MainWindowHandle
 [void][U]::MoveWindow($h,0,0,1600,1000,$true); [void][U]::SetForegroundWindow($h); Start-Sleep 2
 MoveTo 260 500; Start-Sleep -Milliseconds 300; Shot "$Label-6"
 Phase books-wheel; 1..60 | % { [U]::mouse_event(0x800,0,0,$(if ($_ -le 40) {-120} else {120}),$Z); Start-Sleep -Milliseconds 30 }; Start-Sleep 1
