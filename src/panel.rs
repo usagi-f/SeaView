@@ -949,7 +949,8 @@ fn arrange() {
     let list_x = tree + s(SPLITTER);
     let list_width = (width - list_x - s(SPLITTER)).max(0);
     let (search_x, search_y) = (s(12), s(CRUMB_ROW + BUTTON_ROW + 7));
-    // This does not paint yet, because every control would do so on its own.
+    // The list would paint itself for every change here instead of once at the end.
+    send(h.list, WM_SETREDRAW, 0, 0);
     for (control, x, y, width, height) in [
         (h.tree, 0, s(HEADER), tree, rows),
         (h.list, list_x, s(HEADER), list_width, rows),
@@ -960,7 +961,7 @@ fn arrange() {
     }
     let bar = unsafe { GetSystemMetrics(SM_CXVSCROLL) };
     send(h.list, LVM_SETCOLUMNWIDTH, 0, (list_width - bar).max(1) as isize);
-    // The marks at the right end of the rows have moved.
+    send(h.list, WM_SETREDRAW, 1, 0);
     invalidate(h.list);
     invalidate(h.panel);
 }
