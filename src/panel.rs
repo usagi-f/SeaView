@@ -30,6 +30,13 @@ const HISTORY_FILE: &str = "history.txt";
 /// Posted to the panel when a background thread has sent a `Reply`.
 const WM_REPLY: u32 = WM_APP + 1;
 
+/// Writes what has changed to the disk, once the user has stopped for a moment.
+const TIMER_SAVE: usize = 1;
+const SAVE_MS: u32 = 500;
+/// Clears the list if the next folder takes long to read. Otherwise it changes without flicker.
+const TIMER_CLEAR: usize = 2;
+const CLEAR_MS: u32 = 150;
+
 const ID_TREE: usize = 1;
 const ID_LIST: usize = 2;
 const ID_SEARCH: usize = 3;
@@ -148,7 +155,11 @@ struct Panel {
     is_restoring: bool,
     crumbs: Vec<(RECT, PathBuf)>,
     sort_button: RECT,
-    dragging: Option<Splitter>,
+    /// The splitter that is being dragged, and how far right of the mouse its left edge is.
+    dragging: Option<(Splitter, i32)>,
+    has_changed: bool,
+    /// Lines to add to the history file.
+    new_history: String,
     font: HFONT,
     icon_font: HFONT,
     replies_tx: Sender<Reply>,
@@ -290,6 +301,8 @@ pub fn create(parent: HWND, instance: HINSTANCE, text: &'static Text) -> Result<
             crumbs: Vec::new(),
             sort_button: RECT::default(),
             dragging: None,
+            has_changed: false,
+            new_history: String::new(),
             font: HFONT::default(),
             icon_font: HFONT::default(),
             replies_tx,
@@ -327,15 +340,11 @@ fn go_home() {
     }
 }
 
-/// Moves the panel to the left edge of the main window, or hides it if the width is 0.
-pub fn place(width: i32, height: i32) {
-    let Some(h) = handles() else { return };
-    unsafe {
-        let _ = ShowWindow(h.panel, if width > 0 { SW_SHOWNA } else { SW_HIDE });
-        if width > 0 {
-            let _ = MoveWindow(h.panel, 0, 0, width, height, true);
-        }
-    }
+/// Shows or hides the panel. Returns its window if it is shown and needs to be put in place.
+pub fn show(is_shown: bool) -> Option<HWND> {
+    let h = handles()?;
+    let _ = unsafe { ShowWindow(h.panel, if is_shown { SW_SHOWNA } else { SW_HIDE }) };
+    is_shown.then_some(h.panel)
 }
 
 pub fn destroy() {
@@ -347,15 +356,15 @@ pub fn book_opened(book: &Path, is_read: bool, follow: bool) {
     let result = with_panel(|p| {
         p.book = book.into();
         let parent = book.parent().filter(|parent| *parent != p.shelf.folder());
-        (is_read && p.history.add(book), parent.map(Path::to_path_buf))
+        let is_new = is_read && p.history.add(book);
+        if is_new {
+            p.new_history += &format!("{}\n", book.display());
+        }
+        (is_new, parent.map(Path::to_path_buf))
     });
     let Some((is_new, parent)) = result else { return };
-    if is_new && let Some(path) = data_file(HISTORY_FILE) {
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        // Best effort: without the file, the check marks last until the program ends.
-        if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(path) {
-            let _ = writeln!(file, "{}", book.display());
-        }
+    if is_new {
+        write_later();
     }
     match parent {
         Some(parent) if follow => go_to(&parent),
@@ -600,9 +609,9 @@ fn reload() {
     let Some((request, folder, is_new, has_moved)) = request else { return };
     in_background(move || Reply::Folder { request, entries: shelf::read_folder(&folder).ok() });
     if is_new && let Some(h) = handles() {
-        // This also clears the search, through EN_CHANGE.
         let _ = unsafe { SetWindowTextW(h.search, None) };
-        list_changed();
+        unsafe { SetTimer(Some(h.panel), TIMER_CLEAR, CLEAR_MS, None) };
+        invalidate(h.panel);
     }
     if has_moved {
         save();
@@ -612,6 +621,8 @@ fn reload() {
 /// Brings the control in line after the rows have changed.
 fn list_changed() {
     let (Some(h), Some(count)) = (handles(), with_panel(|p| p.shelf.len())) else { return };
+    // Fails if the timer is not running, which is fine.
+    let _ = unsafe { KillTimer(Some(h.panel), TIMER_CLEAR) };
     send(h.list, LVM_SETITEMCOUNT, count, 0);
     // The selection is kept by row, so it would now be on something else.
     let none = LVITEMW { stateMask: LVIS_SELECTED, ..Default::default() };
@@ -673,8 +684,35 @@ fn set_sort(sort: Sort) {
 }
 
 fn save() {
-    if let Some(text) = with_panel(|p| p.saved.to_text()) {
+    with_panel(|p| p.has_changed = true);
+    write_later();
+}
+
+/// Writing at once would make the clicks and drags that cause it wait for the disk.
+fn write_later() {
+    if let Some(h) = handles() {
+        unsafe { SetTimer(Some(h.panel), TIMER_SAVE, SAVE_MS, None) };
+    }
+}
+
+/// Writes what has changed since the last time.
+pub fn write_changes() {
+    let changes = with_panel(|p| {
+        let state = std::mem::take(&mut p.has_changed).then(|| p.saved.to_text());
+        (state, std::mem::take(&mut p.new_history))
+    });
+    let Some((state, history)) = changes else { return };
+    if let Some(text) = state {
         write_data(STATE_FILE, &text);
+    }
+    if !history.is_empty()
+        && let Some(path) = data_file(HISTORY_FILE)
+    {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        // Best effort: without the file, the check marks last until the program ends.
+        if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(path) {
+            let _ = file.write_all(history.as_bytes());
+        }
     }
 }
 
@@ -910,11 +948,15 @@ fn arrange() {
     let rows = height - s(HEADER);
     let list_x = tree + s(SPLITTER);
     let list_width = (width - list_x - s(SPLITTER)).max(0);
-    unsafe {
-        let _ = MoveWindow(h.tree, 0, s(HEADER), tree, rows.max(0), true);
-        let _ = MoveWindow(h.list, list_x, s(HEADER), list_width, rows.max(0), true);
-        let (x, y) = (s(12), s(CRUMB_ROW + BUTTON_ROW + 7));
-        let _ = MoveWindow(h.search, x, y, (width - x * 2).max(0), s(18), true);
+    let (search_x, search_y) = (s(12), s(CRUMB_ROW + BUTTON_ROW + 7));
+    // This does not paint yet, because every control would do so on its own.
+    for (control, x, y, width, height) in [
+        (h.tree, 0, s(HEADER), tree, rows),
+        (h.list, list_x, s(HEADER), list_width, rows),
+        (h.search, search_x, search_y, width - search_x * 2, s(18)),
+    ] {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(control, None, x, y, width.max(0), height.max(0), flags) };
     }
     let bar = unsafe { GetSystemMetrics(SM_CXVSCROLL) };
     send(h.list, LVM_SETCOLUMNWIDTH, 0, (list_width - bar).max(1) as isize);
@@ -1143,14 +1185,16 @@ fn clicked(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-fn splitter_at(hwnd: HWND, x: i32, y: i32) -> Option<Splitter> {
+/// The splitter at a position, and how far to the right its edge is from there.
+fn splitter_at(hwnd: HWND, x: i32, y: i32) -> Option<(Splitter, i32)> {
     let (width, _) = client_size(hwnd);
     let s = |size| scale(hwnd, size);
     if x >= width - s(SPLITTER) {
-        return Some(Splitter::Panel);
+        return Some((Splitter::Panel, width - x));
     }
     let tree = with_panel(|p| tree_width(p, width))?;
-    (y >= s(HEADER) && (tree..tree + s(SPLITTER)).contains(&x)).then_some(Splitter::Tree)
+    (y >= s(HEADER) && (tree..tree + s(SPLITTER)).contains(&x))
+        .then_some((Splitter::Tree, tree - x))
 }
 
 fn drag_splitter(hwnd: HWND, splitter: Splitter, x: i32) {
@@ -1164,6 +1208,8 @@ fn drag_splitter(hwnd: HWND, splitter: Splitter, x: i32) {
         Splitter::Tree => {
             with_panel(|p| p.saved.tree_width = Some(size.max(0)));
             arrange();
+            let flags = RDW_UPDATENOW | RDW_ALLCHILDREN;
+            let _ = unsafe { RedrawWindow(Some(hwnd), None, None, flags) };
         }
     }
 }
@@ -1269,8 +1315,10 @@ fn search_changed(search: HWND) {
     let mut text = [0; 256];
     let length = unsafe { GetWindowTextW(search, &mut text) } as usize;
     let text = String::from_utf16_lossy(&text[..length]);
-    with_panel(|p| p.shelf.set_search(&text));
-    list_changed();
+    // Going to another folder has already cleared the search.
+    if with_panel(|p| p.shelf.set_search(&text)) == Some(true) {
+        list_changed();
+    }
 }
 
 extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1280,6 +1328,12 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         WM_ERASEBKGND => return LRESULT(1),
         WM_SIZE => arrange(),
         WM_REPLY => receive_replies(),
+        WM_TIMER if wparam.0 == TIMER_SAVE => {
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_SAVE) };
+            write_changes();
+        }
+        WM_TIMER if wparam.0 == TIMER_CLEAR => list_changed(),
+        WM_DESTROY => write_changes(),
         WM_NOTIFY => return LRESULT(on_notify(hwnd, lparam)),
         WM_COMMAND if wparam.0 == ID_SEARCH | (EN_CHANGE as usize) << 16 => {
             search_changed(HWND(lparam.0 as *mut _));
@@ -1298,6 +1352,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             let splitter = splitter_at(hwnd, x, y);
             with_panel(|p| p.dragging = splitter);
             if splitter.is_some() {
+                app::set_resizing(true);
                 unsafe { SetCapture(hwnd) };
             } else {
                 clicked(hwnd, x, y);
@@ -1310,13 +1365,14 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             {
                 unsafe { SetCursor(Some(cursor)) };
             }
-            if let Some(splitter) = dragging {
-                drag_splitter(hwnd, splitter, x);
+            if let Some((splitter, distance)) = dragging {
+                drag_splitter(hwnd, splitter, x + distance);
             }
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if with_panel(|p| p.dragging.take()).flatten().is_some() {
                 let _ = unsafe { ReleaseCapture() };
+                app::set_resizing(false);
                 save();
             }
         }

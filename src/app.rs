@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
+    MonitorFromWindow, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_UPDATENOW, RedrawWindow, UpdateWindow,
 };
 use windows::Win32::Media::MediaFoundation::{
     MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
@@ -49,13 +49,13 @@ const FILE_FILTER: PCWSTR = w!(
     "*.bmp;*.dib;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.tif;*.tiff;*.png;*.ico;*.svg;*.svgz;*.pdf;*.zip;*.cbz;*.rar;*.cbr;*.7z;*.cb7;*.lzh;*.lha;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.m2ts"
 );
 
-/// Posted to the window when the thread that lists a file has sent something.
+/// Posted to the window when the thread that lists a book has sent something.
 const WM_LISTED: u32 = WM_APP + 2;
 
 const TIMER_HOLD: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
 
-/// Sent by the thread that lists an archive or a PDF.
+/// Sent by the thread that lists a folder, an archive or a PDF.
 enum Listed {
     Pages(Vec<Page>),
     Finished { ok: bool },
@@ -89,6 +89,8 @@ struct App {
     /// The window placement to go back to, while in fullscreen.
     fullscreen: Option<WINDOWPLACEMENT>,
     bench: Option<Bench>,
+    /// The title that the window has now.
+    title: String,
 }
 
 thread_local! {
@@ -190,6 +192,7 @@ pub fn run() -> Result<i32> {
             video: None,
             fullscreen: None,
             bench: report.map(Bench::new),
+            title: String::new(),
         }));
         if settings.maximized {
             // This comes first, so that the first page is decoded at its final size.
@@ -257,14 +260,30 @@ pub fn arrange_children(frame: HWND) {
     let (width, height) = client_size(frame);
     let (width, height) = (width as i32, height as i32);
     let panel_width = if show_panel { panel::width(frame, width) } else { 0 };
-    panel::place(panel_width, height);
+    let panel = panel::show(show_panel);
     unsafe {
-        let _ = MoveWindow(canvas, panel_width, 0, width - panel_width, height, true);
+        // Both move at once and are painted once, so that the edge between them moves smoothly.
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+        let mut moves = BeginDeferWindowPos(2);
+        if let Some(panel) = panel {
+            moves = moves
+                .and_then(|m| DeferWindowPos(m, panel, None, 0, 0, panel_width, height, flags));
+        }
+        moves = moves.and_then(|m| {
+            DeferWindowPos(m, canvas, None, panel_width, 0, width - panel_width, height, flags)
+        });
+        let _ = moves.and_then(|m| EndDeferWindowPos(m));
+        let _ = RedrawWindow(Some(frame), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN);
         // A hidden bookshelf must not keep the keyboard.
         if !show_panel {
             let _ = SetFocus(Some(canvas));
         }
     }
+}
+
+/// Tells the viewer that the size of the image area starts or stops changing continuously.
+pub fn set_resizing(is_resizing: bool) {
+    with_app(|app| app.reader.set_resizing(is_resizing));
 }
 
 fn redraw(hwnd: HWND) {
@@ -504,6 +523,14 @@ pub fn open_from_shelf(path: &Path) {
 /// Opens a book or an image. With `follow`, the bookshelf goes to where it is.
 fn open(hwnd: HWND, path: &Path, follow: bool) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    if !follow {
+        // Another image of the open folder does not need the folder to be read again.
+        let found = with_app(|app| app.reader.go_to_file(&path)).flatten();
+        if let Some(has_moved) = found {
+            turn(hwnd, |_| has_moved);
+            return;
+        }
+    }
     close_video(hwnd);
     if is_video(&path) && path.is_file() {
         open_video(hwnd, path);
@@ -512,8 +539,8 @@ fn open(hwnd: HWND, path: &Path, follow: bool) {
         return;
     }
     with_app(|app| {
-        if is_book(&path) && path.is_file() {
-            open_file(app, path);
+        if path.is_dir() || is_book(&path) {
+            open_listed(app, path);
             return;
         }
         match Book::open_folder(&path) {
@@ -596,9 +623,14 @@ fn keep_awake() {
 /// Marks the open book in the bookshelf.
 fn show_in_panel(follow: bool) {
     let state = with_app(|app| {
-        let is_read =
-            app.reader.count() > 0 || matches!(app.reader.status, Status::Loading | Status::Video);
-        (app.reader.book().location.clone(), is_read, app.file())
+        let location = app.reader.book().location.clone();
+        let is_read = match app.reader.status {
+            Status::Video => true,
+            // Most folders only hold other folders, so wait for the first page.
+            Status::Loading => app.reader.count() > 0 || is_book(&location),
+            _ => app.reader.count() > 0,
+        };
+        (location, is_read, app.file())
     });
     if let Some((location, is_read, file)) = state {
         panel::book_opened(&location, is_read, follow);
@@ -606,9 +638,10 @@ fn show_in_panel(follow: bool) {
     }
 }
 
-/// Opens an archive or a PDF. Its pages arrive from a background thread.
-fn open_file(app: &mut App, path: PathBuf) {
-    let is_available = is_pdf(&path) || sevenzip::is_available();
+/// Opens a folder, an archive or a PDF. Its pages arrive from a background thread.
+fn open_listed(app: &mut App, path: PathBuf) {
+    let is_folder = path.is_dir();
+    let is_available = is_folder || is_pdf(&path) || sevenzip::is_available();
     let book = Book { location: path.clone(), is_listing: is_available, ..Book::default() };
     if !is_available {
         app.reader.open(book, 0, Status::No7z);
@@ -627,7 +660,9 @@ fn open_file(app: &mut App, path: PathBuf) {
             let _ = unsafe { PostMessageW(Some(hwnd), WM_LISTED, WPARAM(0), LPARAM(0)) };
         };
         let mut emit = |pages| send(Listed::Pages(pages));
-        let ok = if is_pdf(&path) {
+        let ok = if is_folder {
+            Book::open_folder(&path).map(|(book, _)| emit(book.pages)).is_ok()
+        } else if is_pdf(&path) {
             pdf::list(&path, None, "").map(emit).is_ok()
         } else {
             archive::list(&path, &cancelled, &mut emit).is_ok()
@@ -637,7 +672,12 @@ fn open_file(app: &mut App, path: PathBuf) {
 }
 
 fn page_changed(hwnd: HWND) {
-    if let Some(title) = with_app(|app| app.title()) {
+    let changed = with_app(|app| {
+        let title = app.title();
+        (title != app.title).then(|| app.title.clone_from(&title))?;
+        Some(title)
+    });
+    if let Some(Some(title)) = changed {
         let _ = unsafe { SetWindowTextW(frame(hwnd), &HSTRING::from(title)) };
     }
     redraw(hwnd);
@@ -915,6 +955,8 @@ extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         }
         // The children cover the whole client area.
         (WM_ERASEBKGND, _) => return LRESULT(1),
+        (WM_ENTERSIZEMOVE, _) => set_resizing(true),
+        (WM_EXITSIZEMOVE, _) => set_resizing(false),
         // A minimized window has no size worth decoding for.
         (WM_SIZE, _) if wparam.0 as u32 != SIZE_MINIMIZED => arrange_children(hwnd),
         (WM_DPICHANGED, _) => {
@@ -933,7 +975,10 @@ extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             open(canvas, &dropped_path(HDROP(wparam.0 as *mut _)), true);
         }
         // Windows ends the program after this message, without closing the window first.
-        (WM_ENDSESSION, _) if wparam.0 != 0 => save_maximized(hwnd),
+        (WM_ENDSESSION, _) if wparam.0 != 0 => {
+            save_maximized(hwnd);
+            panel::write_changes();
+        }
         (WM_DESTROY, _) => {
             save_maximized(hwnd);
             unsafe { PostQuitMessage(0) };
@@ -968,8 +1013,13 @@ extern "system" fn canvas_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_VIDEO => video_event(hwnd, MF_MEDIA_ENGINE_EVENT(wparam.0 as i32), lparam.0),
         WM_LISTED => {
+            let count = || with_app(|app| app.reader.count()).unwrap_or(0);
+            let was_empty = count() == 0;
             with_app(App::receive_listing);
             page_changed(hwnd);
+            if was_empty && count() > 0 {
+                show_in_panel(false);
+            }
         }
         WM_KEYDOWN => input::key(hwnd, VIRTUAL_KEY(wparam.0 as u16)),
         WM_DROPFILES => open(hwnd, &dropped_path(HDROP(wparam.0 as *mut _)), true),

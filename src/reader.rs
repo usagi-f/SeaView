@@ -1,6 +1,6 @@
 //! The reading state: which pages are shown, which are being loaded, and moving between them.
 
-use crate::book::{Book, Page};
+use crate::book::{Book, Page, Source};
 use crate::decode::Pixels;
 use crate::layout::{Fit, is_wide};
 use crate::loader::{Job, Key, Loaded, Loader};
@@ -8,6 +8,7 @@ use crate::settings::Settings;
 use crate::spread::{self, Anchor};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 
 /// What the middle of the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Reader {
     fit: Fit,
     /// How many times the pages on screen are magnified, rounded up to a power of two.
     detail: u32,
+    /// While the window is being resized, pages are not decoded again for every size.
+    is_resizing: bool,
 }
 
 impl Reader {
@@ -56,6 +59,7 @@ impl Reader {
             settings,
             fit: Fit { area: (0, 0), two_pages: settings.two_pages, enlarge: settings.enlarge },
             detail: 1,
+            is_resizing: false,
         }
     }
 
@@ -137,6 +141,11 @@ impl Reader {
         self.refresh();
     }
 
+    pub fn set_resizing(&mut self, is_resizing: bool) {
+        self.is_resizing = is_resizing;
+        self.refresh();
+    }
+
     /// Has the pages on screen decoded with enough pixels for this zoom.
     pub fn set_zoom(&mut self, zoom: f32) {
         // An almost unnoticeable zoom is not worth decoding everything again.
@@ -206,6 +215,7 @@ impl Reader {
         self.cache.retain(|page, _| wanted.contains(page) || self.shown.contains(page));
         let detail = |page: usize| if self.shown.contains(&page) { self.detail } else { 1 };
         let is_current = |page: &usize| match self.cache.get(page).map(|l| &l.result) {
+            Some(Ok(_)) if self.is_resizing => true,
             // Pages scaled for another window size are used until the new ones are ready.
             Some(Ok(p)) => {
                 let wanted = self.fit.decode_size(p.full_size, detail(*page));
@@ -254,6 +264,13 @@ impl Reader {
             Anchor::EndingAt(page) => page.checked_sub(self.step()),
         };
         previous.is_some_and(|page| self.move_to(Anchor::EndingAt(page)))
+    }
+
+    /// Goes to the page with this file. Returns `None` if it is not in the book.
+    pub fn go_to_file(&mut self, path: &Path) -> Option<bool> {
+        let is_it = |page: &Page| matches!(&page.source, Source::File(file) if file == path);
+        let page = self.book.pages.iter().position(is_it)?;
+        Some(self.move_to(Anchor::StartingAt(page)))
     }
 
     /// Moves by a single page even in a two-page spread, which changes the pages that are paired.

@@ -194,10 +194,16 @@ impl Shelf {
         self.update();
     }
 
-    /// Shows only names that contain every word, regardless of case.
-    pub fn set_search(&mut self, search: &str) {
-        self.search = search.to_lowercase();
+    /// Shows only names that contain every word, regardless of case. Returns whether the search
+    /// has changed.
+    pub fn set_search(&mut self, search: &str) -> bool {
+        let search = search.to_lowercase();
+        if self.search == search {
+            return false;
+        }
+        self.search = search;
         self.update();
+        true
     }
 
     fn update(&mut self) {

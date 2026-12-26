@@ -81,7 +81,9 @@ impl Renderer {
                 &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                     hwnd,
                     pixelSize: D2D_SIZE_U { width, height },
-                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                    // Waiting for the display would block all input for up to a whole frame.
+                    // Windows composes the screen, so nothing tears without it.
+                    presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
                 },
             )?;
             let brush = target.CreateSolidColorBrush(&TEXT, None)?;

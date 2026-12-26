@@ -19,13 +19,13 @@ function Phase($n) { "$([Environment]::TickCount64) $n" >> $phases }
 function MoveTo($x,$y) { [void][U]::SetCursorPos($x,$y) }
 function Down { [U]::mouse_event(2,0,0,0,$Z) }
 function Up { [U]::mouse_event(4,0,0,0,$Z) }
-function Sweep($from,$y,$amp) { MoveTo $from $y; Start-Sleep -Milliseconds 200; Down; $w=[Diagnostics.Stopwatch]::StartNew(); while ($w.ElapsedMilliseconds -lt 3000) { MoveTo ([int]($from+$amp*[Math]::Sin($w.ElapsedMilliseconds/250))) $y; [Threading.Thread]::Sleep(1) }; MoveTo $from $y; Start-Sleep -Milliseconds 100; Up; Start-Sleep 1 }
+function Sweep($from,$y,$amp) { MoveTo $from $y; Start-Sleep -Milliseconds 200; Down; $w=[Diagnostics.Stopwatch]::StartNew(); while ($w.ElapsedMilliseconds -lt 3000) { MoveTo (([int]($from+$amp*[Math]::Sin($w.ElapsedMilliseconds/250)))) $y; [Threading.Thread]::Sleep(1) }; MoveTo $from $y; Start-Sleep -Milliseconds 100; Up; Start-Sleep 1 }
 $p = Start-Process $Exe "$root\images\p5.jpg" -PassThru; Start-Sleep 4; $p.Refresh(); $h=$p.MainWindowHandle
 [void][U]::MoveWindow($h,0,0,1600,1000,$true); [void][U]::SetForegroundWindow($h); Start-Sleep 2
-Shot "$Label-1"
-Phase panel-splitter; Sweep $env:PX 600 120
+MoveTo 260 178; Down; Up; Start-Sleep -Milliseconds 100; Down; Up; Start-Sleep 2; Shot "$Label-1"
+Phase panel-splitter; Sweep ([int]$env:PX) 600 120
 Phase -; Shot "$Label-2"
-Phase tree-splitter; Sweep $env:TX 600 60
+Phase tree-splitter; Sweep ([int]$env:TX) 600 60
 Phase -; Shot "$Label-3"
 MoveTo 260 500; Start-Sleep -Milliseconds 300
 Phase list-wheel; 1..60 | % { [U]::mouse_event(0x800,0,0,$(if ($_ -le 40) {-120} else {120}),$Z); Start-Sleep -Milliseconds 30 }; Start-Sleep 1
