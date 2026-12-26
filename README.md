@@ -4,6 +4,12 @@ A lightweight, fast image viewer for Windows 10 (64-bit) and later. Its user int
 on [NeeView](https://neelabo.github.io/NeeView/en-us/), with a smaller set of features. The app is
 available in English and Japanese.
 
+## Download
+
+Get the ZIP file from the [latest release](https://github.com/usagi-f/SeaView/releases/latest),
+extract it, and run `seaview.exe`. There is nothing to install. The program is not signed, so
+Windows may show a warning when it is started for the first time.
+
 ## Speed
 
 Compared with NeeView 46.3 (the ZIP package) on 13 JPEG files of 24 megapixels each:
