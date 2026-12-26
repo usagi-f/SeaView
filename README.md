@@ -115,8 +115,9 @@ Install [Rust](https://rustup.rs/) and the Visual Studio C++ build tools, then r
 cargo build --release
 ```
 
-To publish a release, set the version in `Cargo.toml` and push a tag such as `v1.0.0`. The CI
-workflow then builds a ZIP file and attaches it to the release.
+To publish a release, set the version in `Cargo.toml` and push a tag such as `v1.0.0`, or create
+the release with such a tag on GitHub. The CI workflow then builds a ZIP file and attaches it to the
+release.
 
 `cargo test` runs the tests. The tests for image decoding run on Windows only.
 
